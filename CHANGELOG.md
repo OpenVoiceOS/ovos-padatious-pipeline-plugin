@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.3.3a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.3a2) (2026-12-05)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.3a1...2.3.3a2)
+
+**Merged pull requests:**
+
+- test: let the e2e \_emit helper set a distinct context skill\_id [\#155](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/155) ([JarbasAl](https://github.com/JarbasAl))
+
 ## [2.3.3a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.3a1) (2026-11-27)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.2a1...2.3.3a1)
@@ -348,17 +356,9 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.1a1...2.0.1a2)
 
-**Merged pull requests:**
-
-- docs: rewrite README in Simplified Technical English [\#91](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/91) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [2.0.1a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.1a1) (2026-07-26)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.0a1...2.0.1a1)
-
-**Merged pull requests:**
-
-- fix: session blacklist bypassed by the legacy/INTENT-4 intent-name alias [\#89](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/89) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [2.0.0a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.0a1) (2026-07-17)
 
