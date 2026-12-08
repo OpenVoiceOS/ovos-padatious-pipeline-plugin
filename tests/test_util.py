@@ -82,7 +82,8 @@ def test_a_network_trained_on_split_marks_is_retrained():
     assert not has_combining_marks(['what time is it', 'quelle heure est-il'])
     # U+101FD (PHAISTOS DISC SIGN COMBINING OBLIQUE STROKE) is a mark outside the BMP
     assert has_combining_marks(['a\U000101FDb'])
-    min_ver = os.path.splitext(ovos_padatious.__version__)[0]
+    # the salt is the whole installed version (training_manager.CACHE_VERSION)
+    min_ver = ovos_padatious.__version__
     with tempfile.TemporaryDirectory() as cache:
         manager = TrainingManager(Intent, cache)
         manager.add("hi", ["मौसम कैसा है"])

@@ -1,0 +1,246 @@
+# Copyright 2026 OpenVoiceOS
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The on-disk layout of the trained-model cache: atomic entries, bounded size.
+
+An entry is one trained intent or entity: ``<name>.hash`` plus the files its
+``save()`` writes beside it (``<name>.intent.net``, ``<name>.intent.ids``,
+``<name>.pos``, ``<name>.pos.<token>.<l|r>.<net|ids>``, ``<name>.samples``).
+The ``.hash`` file is the commit point: :class:`TrainingManager` loads an entry
+only when its hash matches the registration, so an entry is written to a
+staging directory first and moved in with its old hash removed first and the
+new hash moved last. A process killed at any moment leaves either no hash
+(the entry is retrained) or a hash whose files are all complete.
+
+Loading an entry refreshes the modification time of its hash, so the oldest
+hashes belong to the entries no registration asked for the longest: those are
+removed first when a cache grows past its limit.
+"""
+import os
+import shutil
+import tempfile
+import time
+from contextlib import contextmanager
+from typing import Dict, Iterator, List, Tuple
+
+from ovos_utils.log import LOG
+
+#: Prefix of the per-save staging directories inside a cache directory.
+STAGING_PREFIX = ".staging-"
+#: A staging directory older than this belongs to a process that died.
+STALE_STAGING_SECONDS = 3600.0
+#: What follows ``<name>`` in the files of one entry (see the module docstring).
+_ENTRY_SUFFIXES = (".intent.", ".pos.", ".samples")
+_ENTRY_EXACT = (".pos",)
+
+
+@contextmanager
+def staging_directory(cache_dir: str) -> Iterator[str]:
+    """A private directory beside the cache, removed when the block ends.
+
+    Created inside ``cache_dir`` so that moving its files into the cache is a
+    rename on the same filesystem.
+
+    Args:
+        cache_dir (str): The cache directory of one language.
+
+    Yields:
+        str: The staging directory.
+    """
+    os.makedirs(cache_dir, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=cache_dir)
+    try:
+        yield staging
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def commit_entry(staging: str, cache_dir: str, name: str) -> None:
+    """Move the entry ``name`` saved in ``staging`` into ``cache_dir``.
+
+    The old ``<name>.hash`` is removed before any file is replaced and the new
+    one is moved in last, each with an atomic rename.
+
+    Args:
+        staging (str): The directory ``save()`` wrote to.
+        cache_dir (str): The cache directory of one language.
+        name (str): The entry's name (the intent or wrapped entity name).
+
+    Raises:
+        FileNotFoundError: ``save()`` wrote no ``<name>.hash``.
+    """
+    hash_file = name + ".hash"
+    if not os.path.isfile(os.path.join(staging, hash_file)):
+        raise FileNotFoundError(os.path.join(staging, hash_file))
+    try:
+        os.remove(os.path.join(cache_dir, hash_file))
+    except FileNotFoundError:
+        pass
+    for file_name in sorted(os.listdir(staging)):
+        if file_name != hash_file:
+            os.replace(os.path.join(staging, file_name), os.path.join(cache_dir, file_name))
+    os.replace(os.path.join(staging, hash_file), os.path.join(cache_dir, hash_file))
+
+
+def touch_entry(cache_dir: str, name: str) -> None:
+    """Mark the entry ``name`` as used now, so a size limit removes it last.
+
+    Args:
+        cache_dir (str): The cache directory of one language.
+        name (str): The entry's name.
+    """
+    try:
+        os.utime(os.path.join(cache_dir, name + ".hash"))
+    except OSError:
+        pass
+
+
+def remove_stale_staging(cache_dir: str, now: float = 0.0) -> int:
+    """Remove the staging directories a killed process left behind.
+
+    Args:
+        cache_dir (str): The cache directory of one language.
+        now (float): The current time; ``time.time()`` when 0.
+
+    Returns:
+        int: How many directories were removed.
+    """
+    now = now or time.time()
+    removed = 0
+    try:
+        names = os.listdir(cache_dir)
+    except OSError:
+        return 0
+    for file_name in names:
+        path = os.path.join(cache_dir, file_name)
+        if not file_name.startswith(STAGING_PREFIX) or not os.path.isdir(path):
+            continue
+        try:
+            if now - os.path.getmtime(path) < STALE_STAGING_SECONDS:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        removed += 1
+    return removed
+
+
+def _owner(file_name: str, names: List[str]) -> str:
+    """The longest entry name ``file_name`` belongs to, or ``""``."""
+    for name in names:  # longest first
+        rest = file_name[len(name):] if file_name.startswith(name) else None
+        if rest is None:
+            continue
+        if rest == ".hash" or rest in _ENTRY_EXACT or rest.startswith(_ENTRY_SUFFIXES):
+            return name
+    return ""
+
+
+def cache_entries(cache_dir: str) -> Dict[str, Tuple[float, int, List[str]]]:
+    """Every committed entry of one cache directory.
+
+    Args:
+        cache_dir (str): The cache directory of one language.
+
+    Returns:
+        dict: ``name -> (hash mtime, total bytes, file paths)``.
+    """
+    try:
+        files = [f for f in os.listdir(cache_dir)
+                 if os.path.isfile(os.path.join(cache_dir, f))]
+    except OSError:
+        return {}
+    names = sorted((f[:-len(".hash")] for f in files if f.endswith(".hash")),
+                   key=len, reverse=True)
+    entries: Dict[str, Tuple[float, int, List[str]]] = {}
+    for file_name in files:
+        name = _owner(file_name, names)
+        if not name:
+            continue
+        path = os.path.join(cache_dir, file_name)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        mtime, total, paths = entries.get(name, (0.0, 0, []))
+        if file_name == name + ".hash":
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                pass
+        entries[name] = (mtime, total + size, paths + [path])
+    return entries
+
+
+def cache_size(cache_root: str) -> int:
+    """Total bytes of every file under ``cache_root``.
+
+    Args:
+        cache_root (str): The directory holding one cache directory per language.
+
+    Returns:
+        int: The size in bytes.
+    """
+    total = 0
+    for folder, _, files in os.walk(cache_root):
+        for file_name in files:
+            try:
+                total += os.path.getsize(os.path.join(folder, file_name))
+            except OSError:
+                pass
+    return total
+
+
+def prune_cache(cache_root: str, max_bytes: int) -> int:
+    """Remove the least recently used entries until the cache fits ``max_bytes``.
+
+    It removes down to 90 % of the limit, so a cache at its limit is not
+    pruned again on every start. Every language directory under
+    ``cache_root`` shares the limit. Files that belong to no entry (the
+    padaos pattern cache among them) are never removed here.
+
+    Args:
+        cache_root (str): The directory holding one cache directory per language.
+        max_bytes (int): The limit; 0 or less means no limit.
+
+    Returns:
+        int: How many entries were removed.
+    """
+    if max_bytes <= 0 or not os.path.isdir(cache_root):
+        return 0
+    total = cache_size(cache_root)
+    if total <= max_bytes:
+        return 0
+    target = int(max_bytes * 0.9)
+    candidates = []
+    for folder in sorted(os.listdir(cache_root)):
+        path = os.path.join(cache_root, folder)
+        if os.path.isdir(path):
+            for name, (mtime, size, paths) in cache_entries(path).items():
+                candidates.append((mtime, size, path, name, paths))
+    candidates.sort(key=lambda item: (item[0], item[3]))
+    removed = 0
+    for mtime, size, folder, name, paths in candidates:
+        if total <= target:
+            break
+        # the hash first: what is left of an entry is never loaded again
+        for path in sorted(paths, key=lambda p: not p.endswith(".hash")):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        total -= size
+        removed += 1
+    LOG.info(f"padatious intent cache pruned: {removed} least recently used entries removed, "
+             f"{total / 1e6:.1f} MB left (limit {max_bytes / 1e6:.1f} MB)")
+    return removed

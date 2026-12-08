@@ -1,0 +1,300 @@
+# Copyright 2026 OpenVoiceOS
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The trained-model cache: atomic entries, reuse on restart, a size limit, an off switch."""
+import os
+import time
+from pathlib import Path
+from typing import List
+from unittest.mock import patch
+
+import pytest
+
+from ovos_padatious import IntentContainer
+from ovos_padatious import training_manager
+from ovos_padatious.cache_store import (STAGING_PREFIX, cache_entries, cache_size, commit_entry,
+                                        prune_cache, remove_stale_staging, staging_directory,
+                                        touch_entry)
+from ovos_padatious.intent import Intent
+from ovos_padatious.util import has_combining_marks
+
+WEATHER = ["what is the weather", "how is the weather today", "will it rain"]
+TIME = ["what time is it", "tell me the time", "what is the time now"]
+ALARM = ["set an alarm for {time}", "wake me up at {time}"]
+
+
+def _trained(cache_dir: Path) -> IntentContainer:
+    container = IntentContainer(str(cache_dir))
+    container.add_intent("skill:weather", WEATHER)
+    container.add_intent("skill:time", TIME)
+    container.add_intent("skill:alarm", ALARM)
+    container.train()
+    return container
+
+
+def _hashes(cache_dir: Path) -> List[str]:
+    return sorted(p.name for p in cache_dir.glob("*.hash"))
+
+
+def test_a_restart_with_the_same_intents_trains_nothing(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    with patch.object(Intent, "train", side_effect=AssertionError("retrained")):
+        again = _trained(tmp_path)
+    assert again.calc_intent("what time is it").name == "skill:time"
+
+
+def test_changed_lines_retrain_only_that_intent(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    trained = []
+    real = Intent.train
+
+    def record(self, data):
+        trained.append(self.name)
+        return real(self, data)
+
+    with patch.object(Intent, "train", record):
+        container = IntentContainer(str(tmp_path))
+        container.add_intent("skill:weather", WEATHER + ["is it sunny"])
+        container.add_intent("skill:time", TIME)
+        container.add_intent("skill:alarm", ALARM)
+        container.train()
+    assert trained == ["skill:weather"]
+
+
+def test_another_padatious_version_retrains(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    trained = []
+    real = Intent.train
+
+    def record(self, data):
+        trained.append(self.name)
+        return real(self, data)
+
+    with patch.object(training_manager, "CACHE_VERSION", "99.0.0a1"), \
+            patch.object(Intent, "train", record):
+        _trained(tmp_path)
+    assert sorted(trained) == ["skill:alarm", "skill:time", "skill:weather"]
+
+
+def test_save_leaves_no_staging_directory(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(STAGING_PREFIX)]
+    assert _hashes(tmp_path) == ["skill:alarm.hash", "skill:time.hash", "skill:weather.hash"]
+
+
+def test_a_save_killed_before_the_commit_leaves_no_hash(tmp_path: Path) -> None:
+    """The old hash goes first: a half-moved entry is retrained, never loaded."""
+    _trained(tmp_path)
+    before = (tmp_path / "skill:weather.intent.net").read_bytes()
+
+    def killed(staging, cache_dir, name):
+        os.remove(os.path.join(cache_dir, name + ".hash"))
+        net = name + ".intent.net"
+        os.replace(os.path.join(staging, net), os.path.join(cache_dir, net))
+        raise KeyboardInterrupt  # the process dies between two renames
+
+    container = IntentContainer(str(tmp_path))
+    container.add_intent("skill:weather", WEATHER + ["is it sunny"])
+    with patch.object(training_manager, "commit_entry", killed):
+        with pytest.raises(KeyboardInterrupt):
+            container.train()
+    assert not (tmp_path / "skill:weather.hash").exists()
+    assert (tmp_path / "skill:weather.intent.net").read_bytes() != before
+
+    trained = []
+    real = Intent.train
+
+    def record(self, data):
+        trained.append(self.name)
+        return real(self, data)
+
+    with patch.object(Intent, "train", record):
+        restarted = IntentContainer(str(tmp_path))
+        restarted.add_intent("skill:weather", WEATHER + ["is it sunny"])
+        restarted.train()
+    assert trained == ["skill:weather"]
+
+
+def test_a_corrupt_network_is_retrained(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    (tmp_path / "skill:time.intent.net").write_text("FANN_FLO_2.1\nnum_layers=")
+    container = _trained(tmp_path)
+    assert container.calc_intent("tell me the time").name == "skill:time"
+
+
+def test_commit_moves_the_hash_last(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "x.hash").write_bytes(b"old")
+    moved: List[str] = []
+    real = os.replace
+
+    def watch(src, dst):
+        moved.append(os.path.basename(dst))
+        if os.path.basename(dst) != "x.hash":
+            assert not (cache / "x.hash").exists(), "the old hash must be gone first"
+        return real(src, dst)
+
+    with staging_directory(str(cache)) as staging:
+        for name in ("x.hash", "x.intent.net", "x.intent.ids", "x.pos"):
+            Path(staging, name).write_text(name)
+        with patch("ovos_padatious.cache_store.os.replace", watch):
+            commit_entry(staging, str(cache), "x")
+    assert moved[-1] == "x.hash"
+    assert (cache / "x.hash").read_text() == "x.hash"
+
+
+def test_commit_without_a_hash_changes_nothing(tmp_path: Path) -> None:
+    (tmp_path / "x.hash").write_bytes(b"old")
+    with staging_directory(str(tmp_path)) as staging:
+        Path(staging, "x.intent.net").write_text("net")
+        with pytest.raises(FileNotFoundError):
+            commit_entry(staging, str(tmp_path), "x")
+    assert (tmp_path / "x.hash").read_bytes() == b"old"
+    assert not (tmp_path / "x.intent.net").exists()
+
+
+def test_stale_staging_directories_are_removed(tmp_path: Path) -> None:
+    old = tmp_path / f"{STAGING_PREFIX}dead"
+    old.mkdir()
+    (old / "x.hash").write_text("h")
+    fresh = tmp_path / f"{STAGING_PREFIX}live"
+    fresh.mkdir()
+    past = time.time() - 7200
+    os.utime(old, (past, past))
+    assert remove_stale_staging(str(tmp_path)) == 1
+    assert not old.exists()
+    assert fresh.exists()
+
+
+def test_entries_group_their_files_by_the_longest_name(tmp_path: Path) -> None:
+    for name in ("s:alarm.cancel.hash", "s:alarm.cancel.intent.net", "s:alarm.cancel.pos",
+                 "s:alarm.cancel.all.hash", "s:alarm.cancel.all.intent.net",
+                 "s:alarm.cancel.all.pos.{time}.l.net", "{s:ent}.hash", "{s:ent}.samples",
+                 "padaos-patterns.json"):
+        (tmp_path / name).write_text("x")
+    entries = cache_entries(str(tmp_path))
+    assert sorted(entries) == ["s:alarm.cancel", "s:alarm.cancel.all", "{s:ent}"]
+    assert sorted(os.path.basename(p) for p in entries["s:alarm.cancel"][2]) == [
+        "s:alarm.cancel.hash", "s:alarm.cancel.intent.net", "s:alarm.cancel.pos"]
+    assert len(entries["s:alarm.cancel.all"][2]) == 3
+
+
+def _entry(folder: Path, name: str, size: int, age: float) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.intent.net").write_bytes(b"n" * size)
+    (folder / f"{name}.hash").write_bytes(b"h")
+    when = time.time() - age
+    os.utime(folder / f"{name}.hash", (when, when))
+
+
+def test_prune_removes_the_least_recently_used_entries_first(tmp_path: Path) -> None:
+    _entry(tmp_path / "en-US", "s:old", 500, age=300)
+    _entry(tmp_path / "fr-FR", "s:older", 500, age=600)
+    _entry(tmp_path / "en-US", "s:new", 500, age=10)
+    (tmp_path / "en-US" / "padaos-patterns.json").write_text("{}")
+    removed = prune_cache(str(tmp_path), max_bytes=1000)
+    assert removed == 2
+    assert sorted(p.name for p in (tmp_path / "en-US").iterdir()) == [
+        "padaos-patterns.json", "s:new.hash", "s:new.intent.net"]
+    assert not list((tmp_path / "fr-FR").iterdir())
+    assert cache_size(str(tmp_path)) <= 900
+
+
+def test_prune_under_the_limit_or_without_one_removes_nothing(tmp_path: Path) -> None:
+    _entry(tmp_path / "en-US", "s:a", 400, age=300)
+    assert prune_cache(str(tmp_path), max_bytes=10_000) == 0
+    assert prune_cache(str(tmp_path), max_bytes=0) == 0
+    assert (tmp_path / "en-US" / "s:a.hash").exists()
+
+
+def test_a_cache_hit_marks_the_entry_used(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    past = time.time() - 3600
+    os.utime(tmp_path / "skill:time.hash", (past, past))
+    _trained(tmp_path)
+    assert os.path.getmtime(tmp_path / "skill:time.hash") > past + 1800
+
+
+def test_touch_of_a_missing_entry_is_harmless(tmp_path: Path) -> None:
+    touch_entry(str(tmp_path), "nothing")
+
+
+def test_combining_mark_check_matches_the_unicode_categories() -> None:
+    import unicodedata
+
+    assert not has_combining_marks(["plain ascii line", "another one"])
+    assert not has_combining_marks(["qué tiempo hace mañana"])  # precomposed letters
+    assert has_combining_marks(["qué"])
+    assert has_combining_marks(["मौसम कैसा है"])
+    for c in ("̀", "ः", "⃝", "\U000101FD"):
+        assert unicodedata.category(c).startswith("M")
+        assert has_combining_marks([f"a{c}b"])
+
+
+def test_combining_mark_check_is_fast_on_long_intents() -> None:
+    lines = ["what is the weather like in {location} tomorrow morning please"] * 400
+    has_combining_marks(lines)  # builds the set once
+    start = time.perf_counter()
+    for _ in range(50):
+        has_combining_marks(lines)
+    assert (time.perf_counter() - start) / 50 < 0.002
+
+
+def _pipeline(config: dict):
+    from ovos_utils.fakebus import FakeBus
+    from ovos_padatious.opm import PadatiousPipeline
+
+    return PadatiousPipeline(FakeBus(), config=config)
+
+
+def test_the_pipeline_keeps_its_models_in_the_configured_cache(tmp_path: Path) -> None:
+    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache")})
+    try:
+        assert pipeline.intent_cache_dir == str(tmp_path / "cache")
+        assert all(c.cache_dir.startswith(str(tmp_path / "cache")) for c in pipeline.containers.values())
+    finally:
+        pipeline.shutdown()
+    assert (tmp_path / "cache").is_dir()
+
+
+def test_the_off_switch_keeps_nothing_after_shutdown(tmp_path: Path) -> None:
+    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache"), "persistent_intent_cache": False})
+    ephemeral = pipeline.intent_cache_dir
+    try:
+        assert not ephemeral.startswith(str(tmp_path))
+        assert os.path.isdir(ephemeral)
+        assert not (tmp_path / "cache").exists()
+    finally:
+        pipeline.shutdown()
+    assert not os.path.exists(ephemeral)
+
+
+def test_the_pipeline_prunes_a_cache_past_its_limit_on_start(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    _entry(cache / "en-US", "s:stale", 600_000, age=86400)
+    _entry(cache / "en-US", "s:recent", 600_000, age=10)
+    stale_staging = cache / "en-US" / f"{STAGING_PREFIX}dead"
+    stale_staging.mkdir()
+    past = time.time() - 7200
+    os.utime(stale_staging, (past, past))
+    pipeline = _pipeline({"intent_cache": str(cache), "intent_cache_max_mb": 1})
+    pipeline.shutdown()
+    assert not (cache / "en-US" / "s:stale.hash").exists()
+    assert (cache / "en-US" / "s:recent.hash").exists()
+    assert not stale_staging.exists()
+
+
+def test_a_limit_that_is_not_a_number_does_not_stop_the_pipeline(tmp_path: Path) -> None:
+    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache"), "intent_cache_max_mb": "lots"})
+    pipeline.shutdown()

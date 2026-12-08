@@ -14,8 +14,11 @@
 #
 """Intent service wrapping padatious."""
 import fnmatch
+import os
 import re
+import shutil
 import string
+import tempfile
 import time
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
@@ -33,6 +36,7 @@ from ovos_bus_client.client import MessageBusClient
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import SessionManager, Session
 from ovos_padatious import IntentContainer
+from ovos_padatious.cache_store import prune_cache, remove_stale_staging
 from ovos_padatious.domain_container import DomainIntentContainer
 from ovos_padatious.match_data import MatchData as PadatiousIntent
 from ovos_padatious.util import expand_or_skip
@@ -317,6 +321,31 @@ def _typed_slot_map(message: Optional[Message]) -> Dict[str, List[dict]]:
     return typed
 
 
+def _prepare_intent_cache(cache_root: str, langs: List[str], max_mb) -> None:
+    """Tidy the persistent cache before any container reads it.
+
+    Removes the staging directories a killed process left behind and, when
+    the cache is past ``max_mb`` megabytes, its least recently used entries.
+
+    Args:
+        cache_root (str): The directory holding one cache directory per language.
+        langs (list): The languages this pipeline serves.
+        max_mb: ``intent_cache_max_mb``; 0 or less means no limit.
+    """
+    try:
+        limit = int(float(max_mb) * 1_000_000)
+    except (TypeError, ValueError):
+        LOG.warning(f"intent_cache_max_mb must be a number, not {max_mb!r}; the cache is not limited")
+        limit = 0
+    try:
+        for lang in langs:
+            remove_stale_staging(os.path.join(cache_root, lang))
+        prune_cache(cache_root, limit)
+    except OSError as e:
+        # a cache that cannot be tidied is still a cache
+        LOG.warning(f"padatious intent cache at {cache_root} not tidied: {e}")
+
+
 class PadatiousPipeline(ConfidenceMatcherPipeline):
     """Service class for padatious intent matching."""
 
@@ -360,6 +389,15 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             intent_cache += "_stemmer"
         if self.remove_punct:
             intent_cache += "_normalized"
+        self._ephemeral_cache: Optional[str] = None
+        if not self.config.get("persistent_intent_cache", True):
+            # nothing outlives the process: every start trains from scratch
+            self._ephemeral_cache = tempfile.mkdtemp(prefix="padatious-intent-cache-")
+            intent_cache = self._ephemeral_cache
+            LOG.info("padatious: persistent_intent_cache is off, trained models are not kept")
+        else:
+            _prepare_intent_cache(intent_cache, langs, self.config.get("intent_cache_max_mb", 512))
+        self.intent_cache_dir = intent_cache
         self.containers = {lang: self.engine_class(cache_dir=f"{intent_cache}/{lang}",
                                                    disable_padaos=self.config.get("disable_padaos", False),
                                                    inference_workers=self.config.get("inference_workers"))
@@ -1699,6 +1737,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
     def shutdown(self):
         for container in self.containers.values():
             container.shutdown(wait=False)
+        if self._ephemeral_cache:
+            shutil.rmtree(self._ephemeral_cache, ignore_errors=True)
         self.bus.remove('padatious:register_intent', self.register_intent)
         self.bus.remove('padatious:register_entity', self.register_entity)
         self.bus.remove('intent.service.padatious.get', self.handle_get_padatious)

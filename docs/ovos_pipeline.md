@@ -24,6 +24,8 @@ Place configuration under `"intent_boxes"` → `"ovos-padatious-pipeline-plugin"
       "domain_engine": false,
       "instant_train": false,
       "intent_cache": "~/.local/share/mycroft/intent_cache",
+      "persistent_intent_cache": true,
+      "intent_cache_max_mb": 512,
       "inference_workers": 4,
       "disable_padaos": false,
       "cast_to_ascii": false,
@@ -44,6 +46,8 @@ Place configuration under `"intent_boxes"` → `"ovos-padatious-pipeline-plugin"
 | `domain_engine` | `bool` | `false` | Use `DomainIntentContainer` instead of `IntentContainer`. Groups intents by skill for faster disambiguation. |
 | `instant_train` | `bool` | `false` | Trigger training immediately after each intent registration instead of waiting for the `mycroft.skills.train` bus event. |
 | `intent_cache` | `str` | XDG data home | Override the directory where trained models are cached. |
+| `persistent_intent_cache` | `bool` | `true` | `false` keeps the trained models in a temporary directory that is deleted at shutdown, so every start trains every intent again. |
+| `intent_cache_max_mb` | `number` | `512` | Size limit of the whole cache, every language included. At start, a cache past the limit loses its least recently used models until it is under 90 % of it. `0` means no limit. |
 | `inference_workers` | positive `int` | Python default | Maximum reusable worker threads **per `IntentContainer`** — not per language. Must be a positive integer (zero, negatives and booleans are rejected). With `domain_engine` enabled one language owns a domain-classifier container plus one container per domain, and each gets its own pool of this size, so the per-language ceiling is `inference_workers x (1 + domains)`. |
 | `disable_padaos` | `bool` | `false` | Disable the fast regex exact-match layer (padaos). Only the neural network is used. |
 | `cast_to_ascii` | `bool` | `false` | Strip accented characters and punctuation from utterances before matching. |

@@ -4,6 +4,21 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
+## Unreleased — the trained-model cache is atomic, bounded and versioned
+
+- A cached model is reused only when it was trained by the same
+  `ovos-padatious` version. Before, the major and minor version were
+  compared. The first start after any upgrade trains every intent again, in
+  the background.
+- A model is saved to a staging directory and its hash is moved in last. A
+  process killed during a save no longer leaves a hash that names a
+  half-written or older network.
+- `intent_cache_max_mb` (default 512) limits the cache: the least recently
+  used models are removed at start. `persistent_intent_cache: false` keeps
+  nothing between starts.
+- The check for combining marks that every registration runs takes 1 to
+  70 µs for a 200-line intent instead of 25 ms (measured on Python 3.14).
+
 ## 2.0.13a3 — re-registration cache invalidation and bounded compile retries
 
 Two more gaps in the 2.0.13a2 entry below, found by a further adversarial
