@@ -19,11 +19,12 @@ This page tracks user-visible behavior changes since the last stable release,
 - `intent_cache_max_mb` (default 512) is a pruning threshold checked at
   start, not a cap. Only model entries count toward it, in the language
   directories that hold the `.padatious-intent-cache` marker. A cache above
-  it first loses the networks no hash owns (left by a killed commit, older
-  than an hour), then the models that were used longest ago, down to 90 % of
-  the threshold. Other files and directories under `intent_cache` are never
-  counted or removed. A value that is not a finite number of at least 0
-  logs a warning and uses 512.
+  it loses the models that were used longest ago, down to 90 % of the
+  threshold. `0` means no limit. Each start also removes, in those
+  directories, the network files that no hash owns (left by a killed commit)
+  and that are older than an hour, whatever the threshold is. Other files
+  and directories under `intent_cache` are never counted or removed. A value
+  that is not a finite number of at least 0 logs a warning and uses 512.
 - `persistent_intent_cache: false` trains into a temporary directory that
   shutdown removes after any training pass in progress has finished. A
   process that is killed cannot run that cleanup: its directory stays on
