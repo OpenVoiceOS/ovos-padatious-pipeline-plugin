@@ -212,9 +212,9 @@ def test_prune_removes_the_least_recently_used_entries_first(tmp_path: Path) -> 
     (tmp_path / "en-US" / "padaos-patterns.json").write_text("{}")
     removed = prune_cache(str(tmp_path), max_bytes=1000)
     assert removed == 2
-    assert sorted(p.name for p in (tmp_path / "en-US").iterdir()) == [
+    assert sorted(p.name for p in (tmp_path / "en-US").iterdir() if p.name != COMMIT_LOCK) == [
         MARKER, "padaos-patterns.json", "s:new.hash", "s:new.intent.net"]
-    assert [p.name for p in (tmp_path / "fr-FR").iterdir()] == [MARKER]
+    assert [p.name for p in (tmp_path / "fr-FR").iterdir() if p.name != COMMIT_LOCK] == [MARKER]
     assert cache_size(str(tmp_path)) <= 900
 
 
@@ -518,3 +518,90 @@ def test_shutdown_waits_for_training_before_it_removes_the_ephemeral_cache(tmp_p
     assert finished.is_set()
     assert not os.path.exists(ephemeral)
 
+
+
+def test_pruning_waits_for_a_commit_in_progress(tmp_path: Path) -> None:
+    """A network listed as unowned before a commit publishes its hash is not removed under it."""
+    import fcntl
+    import threading
+
+    lang = tmp_path / "en-US"
+    _entry(lang, "s:least_used", 1_000, age=600)
+    network = _orphan(lang, "s:moving.intent.net", 50, age=STALE_STAGING_SECONDS + 60)
+    holder = open(lang / COMMIT_LOCK, "a")  # another process committing s:moving
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    done = threading.Event()
+    pruner = threading.Thread(target=lambda: (prune_cache(str(tmp_path), max_bytes=1_000), done.set()))
+    pruner.start()
+    try:
+        assert not done.wait(0.3)
+        (lang / "s:moving.hash").write_bytes(b"h")  # the commit publishes its hash
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        holder.close()
+    assert done.wait(5)
+    pruner.join(5)
+    assert network.exists()  # owned by the hash its commit published
+    assert not (lang / "s:least_used.hash").exists()
+
+
+def test_an_entry_committed_again_since_the_listing_is_not_evicted(tmp_path: Path) -> None:
+    from ovos_padatious import cache_store
+
+    _entry(tmp_path / "en-US", "s:old", 600, age=600)
+    _entry(tmp_path / "en-US", "s:new", 600, age=10)
+    listed = cache_store.cache_entries
+
+    def listing_then_commit(cache_dir: str):
+        entries = listed(cache_dir)
+        os.utime(tmp_path / "en-US" / "s:old.hash")  # a commit lands after the listing
+        return entries
+
+    with patch.object(cache_store, "cache_entries", listing_then_commit):
+        prune_cache(str(tmp_path), max_bytes=1_000)
+    assert (tmp_path / "en-US" / "s:old.hash").exists()
+    assert (tmp_path / "en-US" / "s:old.intent.net").exists()
+
+
+def test_recent_networks_without_a_hash_never_make_an_entry_go(tmp_path: Path) -> None:
+    """In-flight files of another process are not counted against the limit."""
+    _entry(tmp_path / "en-US", "s:kept", 300, age=600)
+    moving = _orphan(tmp_path / "en-US", "s:moving.intent.net", 1_100, age=5)
+    assert prune_cache(str(tmp_path), max_bytes=1_000) == 0
+    assert (tmp_path / "en-US" / "s:kept.hash").exists()
+    assert moving.exists()
+
+
+def test_a_pass_that_outlives_the_shutdown_wait_removes_the_ephemeral_cache_when_it_ends(
+        tmp_path: Path) -> None:
+    import threading
+
+    pipeline = _pipeline({"persistent_intent_cache": False})
+    pipeline._EPHEMERAL_SHUTDOWN_WAIT_S = 0.05
+    ephemeral = pipeline.intent_cache_dir
+    lang_dir = next(iter(pipeline.containers.values())).cache_dir
+    release = threading.Event()
+
+    def slow_pass():
+        release.wait(10)
+        Path(lang_dir, "late.intent.net").write_text("n")  # still writing after the wait
+
+    trainer = threading.Thread(target=slow_pass, daemon=True)
+    with pipeline._train_spawn_lock:
+        pipeline._background_trainer = trainer
+    trainer.start()
+    pipeline.shutdown()
+    assert os.path.isdir(lang_dir)  # never removed under a writer
+    release.set()
+    trainer.join(5)
+    deadline = time.monotonic() + 5
+    while os.path.exists(ephemeral) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not os.path.exists(ephemeral)
+
+
+def test_no_training_pass_starts_after_shutdown(tmp_path: Path) -> None:
+    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache")})
+    pipeline.shutdown()
+    pipeline._spawn_background_trainer()
+    assert pipeline._background_trainer is None

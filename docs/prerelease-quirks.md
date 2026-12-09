@@ -22,18 +22,23 @@ This page tracks user-visible behavior changes since the last stable release,
   it loses the models that were used longest ago, down to 90 % of the
   threshold. `0` means no limit. Each start also removes, in those
   directories, the network files that no hash owns (left by a killed commit)
-  and that are older than an hour, whatever the threshold is. Other files
-  and directories under `intent_cache` are never counted or removed. A value
-  that is not a finite number of at least 0 logs a warning and uses 512.
+  and that are older than an hour, whatever the threshold is. Pruning takes
+  the same commit lock, so it never removes a network that a commit moves
+  in. Other files and directories under `intent_cache` are never counted or
+  removed. A value that is not a finite number of at least 0 logs a warning
+  and uses 512.
 - `persistent_intent_cache: false` trains into a temporary directory that
-  shutdown removes after any training pass in progress has finished. A
-  process that is killed cannot run that cleanup: its directory stays on
-  disk, and the next start uses a new one.
+  shutdown removes once every training pass in progress has finished; no
+  pass starts after shutdown. Shutdown waits 30 s for them, then returns and
+  leaves the removal to a background thread that runs when the last pass
+  ends. A process that exits or is killed first cannot run that cleanup:
+  its directory stays on disk, and the next start uses a new one.
 - The check for combining marks that every registration runs takes 1 to
   70 µs for a 200-line intent instead of 25 ms (measured on Python 3.14,
-  after the first call). The first check of a process builds the set of
-  every combining mark once, 0.2 to 0.3 s, as it did for the regex
-  class it replaced.
+  with the set below already built). ASCII-only lines are answered without
+  the set. The first check of a process that meets a non-ASCII line builds
+  the set of every combining mark once, 0.2 to 0.3 s, as it did for the
+  regex class it replaced; the timings above exclude it.
 
 ## 2.0.13a3 — re-registration cache invalidation and bounded compile retries
 

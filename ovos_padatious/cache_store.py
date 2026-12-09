@@ -97,6 +97,25 @@ def _is_cache_dir(path: str) -> bool:
 
 
 @contextmanager
+def _commit_guard(cache_dir: str) -> Iterator[None]:
+    """Hold the commit lock of ``cache_dir``: no commit runs until the block ends.
+
+    Between threads of one process (``_commit_lock``) and, on POSIX, between
+    processes sharing the directory (an exclusive ``flock`` on ``.commit.lock``).
+
+    Args:
+        cache_dir (str): The cache directory of one language.
+
+    Yields:
+        None
+    """
+    with _commit_lock, open(os.path.join(cache_dir, COMMIT_LOCK), "a") as lock_file:
+        if fcntl is not None:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
 def staging_directory(cache_dir: str) -> Iterator[str]:
     """A private directory beside the cache, removed when the block ends.
 
@@ -142,9 +161,7 @@ def commit_entry(staging: str, cache_dir: str, name: str) -> None:
     if not os.path.isfile(os.path.join(staging, hash_file)):
         raise FileNotFoundError(os.path.join(staging, hash_file))
     mark_cache_dir(cache_dir)
-    with _commit_lock, open(os.path.join(cache_dir, COMMIT_LOCK), "a") as lock_file:
-        if fcntl is not None:
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
+    with _commit_guard(cache_dir):
         try:
             os.remove(os.path.join(cache_dir, hash_file))
         except FileNotFoundError:
@@ -255,13 +272,36 @@ def _model_file(file_name: str) -> bool:
             or ".intent." in file_name or ".pos." in file_name)
 
 
+def _unowned_model_files(cache_dir: str) -> List[str]:
+    """Model files of ``cache_dir`` that no ``.hash`` owns, whatever their age."""
+    try:
+        files = [f for f in os.listdir(cache_dir)
+                 if os.path.isfile(os.path.join(cache_dir, f))]
+    except OSError:
+        return []
+    names = sorted((f[:-len(".hash")] for f in files if f.endswith(".hash")),
+                   key=len, reverse=True)
+    return [os.path.join(cache_dir, f) for f in files
+            if not f.endswith(".hash") and _model_file(f) and not _owner(f, names)]
+
+
+def _older_than_staging_limit(path: str, now: float) -> bool:
+    """Whether ``path`` was last changed :data:`STALE_STAGING_SECONDS` ago or more."""
+    try:
+        return now - os.path.getmtime(path) >= STALE_STAGING_SECONDS
+    except OSError:
+        return False
+
+
 def orphan_files(cache_dir: str, now: float = 0.0) -> List[str]:
     """Model files no ``.hash`` owns, older than :data:`STALE_STAGING_SECONDS`.
 
     A commit removes the old hash before it moves the networks in, so a
     process killed in between leaves networks that no entry owns: never
     loaded, never pruned as an entry. Files of another shape (the padaos
-    pattern cache, the commit lock) are not model files.
+    pattern cache, the commit lock) are not model files. Call it under
+    :func:`_commit_guard` before removing what it returns: a commit in
+    progress also has networks no hash owns yet.
 
     Args:
         cache_dir (str): The cache directory of one language.
@@ -271,25 +311,8 @@ def orphan_files(cache_dir: str, now: float = 0.0) -> List[str]:
         List[str]: Their paths.
     """
     now = now or time.time()
-    try:
-        files = [f for f in os.listdir(cache_dir)
-                 if os.path.isfile(os.path.join(cache_dir, f))]
-    except OSError:
-        return []
-    names = sorted((f[:-len(".hash")] for f in files if f.endswith(".hash")),
-                   key=len, reverse=True)
-    orphans = []
-    for file_name in files:
-        if file_name.endswith(".hash") or not _model_file(file_name) or _owner(file_name, names):
-            continue
-        path = os.path.join(cache_dir, file_name)
-        try:
-            if now - os.path.getmtime(path) < STALE_STAGING_SECONDS:
-                continue
-        except OSError:
-            continue
-        orphans.append(path)
-    return orphans
+    return [path for path in _unowned_model_files(cache_dir)
+            if _older_than_staging_limit(path, now)]
 
 
 def _cache_dirs(cache_root: str) -> List[str]:
@@ -321,8 +344,10 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
     pruned again on every start. The limit counts only entries, in the language
     directories that carry :data:`MARKER`; every such directory shares it.
     Model files no entry owns (left by a commit that was killed, see
-    :func:`orphan_files`) are removed first. Other files (the padaos pattern
-    cache, staging directories) and unmarked directories are never counted or
+    :func:`orphan_files`) are removed first, at any limit. Then the least
+    recently used entries go, each under the commit lock and only if its hash
+    is unchanged since the listing. Other files (the padaos pattern cache,
+    staging directories) and unmarked directories are never counted or
     removed.
 
     Args:
@@ -336,11 +361,14 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
         return 0
     cache_dirs = _cache_dirs(cache_root)
     for path in cache_dirs:
-        for orphan in orphan_files(path):
-            try:
-                os.remove(orphan)
-            except OSError:
-                pass
+        # under the commit lock: a commit in progress has networks no hash
+        # owns yet
+        with _commit_guard(path):
+            for orphan in orphan_files(path):
+                try:
+                    os.remove(orphan)
+                except OSError:
+                    pass
     if max_bytes <= 0:
         return 0
     total = cache_size(cache_root)
@@ -356,12 +384,20 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
     for mtime, size, folder, name, paths in candidates:
         if total <= target:
             break
-        # the hash first: what is left of an entry is never loaded again
-        for path in sorted(paths, key=lambda p: not p.endswith(".hash")):
+        with _commit_guard(folder):
+            # committed or loaded again since the listing: its files are no
+            # longer the ones listed, or it is no longer the least used
             try:
-                os.remove(path)
+                if os.path.getmtime(os.path.join(folder, name + ".hash")) != mtime:
+                    continue
             except OSError:
-                pass
+                continue
+            # the hash first: what is left of an entry is never loaded again
+            for path in sorted(paths, key=lambda p: not p.endswith(".hash")):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
         total -= size
         removed += 1
     LOG.info(f"padatious intent cache pruned: {removed} least recently used entries removed, "
