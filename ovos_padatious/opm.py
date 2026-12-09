@@ -14,16 +14,19 @@
 #
 """Intent service wrapping padatious."""
 import fnmatch
+import os
 import re
+import shutil
 import string
+import tempfile
 import time
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from functools import lru_cache
 from os.path import expanduser, isfile
-from threading import Event, Lock, RLock, Thread, current_thread
-from typing import Optional, Dict, List, Tuple, Union, Type
+from threading import Condition, Event, Lock, RLock, Thread, current_thread, get_ident
+from typing import Optional, Dict, List, Set, Tuple, Union, Type
 
 import snowballstemmer
 from ovos_config.config import Configuration
@@ -33,6 +36,7 @@ from ovos_bus_client.client import MessageBusClient
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import SessionManager, Session
 from ovos_padatious import IntentContainer
+from ovos_padatious.cache_store import prune_cache, remove_stale_staging
 from ovos_padatious.domain_container import DomainIntentContainer
 from ovos_padatious.match_data import MatchData as PadatiousIntent
 from ovos_padatious.util import expand_or_skip
@@ -317,6 +321,33 @@ def _typed_slot_map(message: Optional[Message]) -> Dict[str, List[dict]]:
     return typed
 
 
+def _prepare_intent_cache(cache_root: str, langs: List[str], max_mb) -> None:
+    """Tidy the persistent cache before any container reads it.
+
+    Removes the staging directories a killed process left behind and, when
+    the cache is past ``max_mb`` megabytes, its least recently used entries.
+
+    Args:
+        cache_root (str): The directory holding one cache directory per language.
+        langs (list): The languages this pipeline serves.
+        max_mb: ``intent_cache_max_mb``; 0 or less means no limit.
+    """
+    try:
+        limit = int(float(max_mb) * 1_000_000)
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: "inf" and "1e309" are floats but not integers
+        LOG.warning(f"intent_cache_max_mb must be a finite number, not {max_mb!r}; "
+                    f"the cache is not limited")
+        limit = 0
+    try:
+        for lang in langs:
+            remove_stale_staging(os.path.join(cache_root, lang))
+        prune_cache(cache_root, limit)
+    except OSError as e:
+        # a cache that cannot be tidied is still a cache
+        LOG.warning(f"padatious intent cache at {cache_root} not tidied: {e}")
+
+
 class PadatiousPipeline(ConfidenceMatcherPipeline):
     """Service class for padatious intent matching."""
 
@@ -333,6 +364,13 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         self.lock = RLock()
         self._train_spawn_lock = RLock()
         self._background_trainer: Optional[Thread] = None
+        # set by shutdown(): no training pass starts after it
+        self._shutting_down = False
+        # threads inside a training pass (_train_sync), background or
+        # instant_train, so shutdown can wait for them before it removes an
+        # ephemeral cache; notified under _train_spawn_lock when one leaves
+        self._training_threads: Set[int] = set()
+        self._training_threads_changed = Condition(self._train_spawn_lock)
         core_config = Configuration()
         self.lang = standardize_lang(core_config.get("lang", "en-US"))
         langs = core_config.get('secondary_langs') or []
@@ -360,6 +398,15 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             intent_cache += "_stemmer"
         if self.remove_punct:
             intent_cache += "_normalized"
+        self._ephemeral_cache: Optional[str] = None
+        if not self.config.get("persistent_intent_cache", True):
+            # nothing outlives the process: every start trains from scratch
+            self._ephemeral_cache = tempfile.mkdtemp(prefix="padatious-intent-cache-")
+            intent_cache = self._ephemeral_cache
+            LOG.info("padatious: persistent_intent_cache is off, trained models are not kept")
+        else:
+            _prepare_intent_cache(intent_cache, langs, self.config.get("intent_cache_max_mb", 512))
+        self.intent_cache_dir = intent_cache
         self.containers = {lang: self.engine_class(cache_dir=f"{intent_cache}/{lang}",
                                                    disable_padaos=self.config.get("disable_padaos", False),
                                                    inference_workers=self.config.get("inference_workers"))
@@ -615,6 +662,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         (that trains on whichever thread calls it) itself.
         """
         with self._train_spawn_lock:
+            if self._shutting_down:
+                return
             if self._background_trainer is not None and self._background_trainer.is_alive():
                 return
             self._background_trainer = Thread(target=self._guarded_train_worker, daemon=True)
@@ -653,6 +702,9 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
     # 2s, 4s, 8s, ... capped at 5 minutes, so a persistently broken compile
     # settles at one attempt every 5 minutes instead of retrying at
     # ``_wait_for_quiet``'s tight cadence forever.
+    #: How long shutdown waits for a training pass before it removes an
+    #: ephemeral cache (``persistent_intent_cache: false``).
+    _EPHEMERAL_SHUTDOWN_WAIT_S = 30.0
     _COMPILE_BACKOFF_BASE_S = 2.0
     _COMPILE_BACKOFF_CAP_S = 300.0
     _COMPILE_MAX_CONSECUTIVE_FAILURES = 5
@@ -711,6 +763,10 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         never succeed.
         """
         while True:
+            with self._train_spawn_lock:
+                if self._shutting_down:  # _train_sync refuses: stop, do not spin
+                    self._retire()
+                    return
             pending = [lang for lang, engine in self.containers.items()
                       if engine.needs_compile and lang not in self._compile_giveup]
             if not pending:
@@ -738,6 +794,28 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             self._train_sync(only_langs=set(due))
 
     def _train_sync(self, only_langs: Optional[set] = None) -> None:
+        """Run a blocking training pass unless shutdown has started.
+
+        Every pass goes through here, on the background worker or on the
+        caller's thread under ``instant_train``; shutdown waits for the
+        passes recorded here before it removes an ephemeral cache.
+
+        Args:
+            only_langs: restrict this pass to these langs; ``None`` attempts
+                every dirty lang (see ``_train_pass``).
+        """
+        with self._train_spawn_lock:
+            if self._shutting_down:
+                return
+            self._training_threads.add(get_ident())
+        try:
+            self._train_pass(only_langs)
+        finally:
+            with self._train_spawn_lock:
+                self._training_threads.discard(get_ident())
+                self._training_threads_changed.notify_all()
+
+    def _train_pass(self, only_langs: Optional[set] = None) -> None:
         """Blocking training pass - called either from the background
         worker's own thread (the normal case) or directly on the calling
         thread under ``instant_train`` (an explicit, opt-in exception -
@@ -1696,9 +1774,77 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             return closest_lang(standardize_lang(lang), list(self.containers.keys()))
         return None
 
+    @staticmethod
+    def _remove_ephemeral_cache(path: str) -> None:
+        """Remove the ephemeral cache directory ``path``, retrying a removal
+        that a late file made fail, and say so if it is still there.
+
+        Args:
+            path (str): The ephemeral cache directory.
+        """
+        for _ in range(3):
+            shutil.rmtree(path, ignore_errors=True)
+            if not os.path.exists(path):
+                return
+        LOG.warning(f"padatious: the ephemeral cache {path} could not be removed")
+
+    def _wait_for_training_passes(self, timeout: Optional[float]) -> bool:
+        """Wait until no other thread is inside a training pass.
+
+        Args:
+            timeout: Seconds to wait at most; ``None`` waits as long as it takes.
+
+        Returns:
+            bool: Whether none is left (the caller's own pass never counts).
+        """
+        me = get_ident()
+        with self._train_spawn_lock:
+            return self._training_threads_changed.wait_for(
+                lambda: not (self._training_threads - {me}), timeout=timeout)
+
+    def _remove_ephemeral_cache_after(self, path: str, writers: List[Thread]) -> None:
+        """Wait for every thread in ``writers`` and every training pass to end,
+        then remove ``path``.
+
+        Args:
+            path (str): The ephemeral cache directory.
+            writers (List[Thread]): The training threads still running at shutdown.
+        """
+        for writer in writers:
+            writer.join()
+        self._wait_for_training_passes(None)
+        self._remove_ephemeral_cache(path)
+
     def shutdown(self):
+        with self._train_spawn_lock:
+            self._shutting_down = True
+            trainer = self._background_trainer
         for container in self.containers.values():
             container.shutdown(wait=False)
+        if self._ephemeral_cache:
+            # let the passes in progress finish their saves before the
+            # directory goes; a save that comes later finds no directory and
+            # writes nothing (staging_directory never recreates it)
+            writers = [trainer] + [getattr(c, "_background_trainer", None)
+                                   for c in self.containers.values()]
+            writers = [w for w in writers if w is not None and w is not current_thread()]
+            deadline = time.monotonic() + self._EPHEMERAL_SHUTDOWN_WAIT_S
+            for writer in writers:
+                writer.join(timeout=max(0.0, deadline - time.monotonic()))
+            still_writing = [w for w in writers if w.is_alive()]
+            # a pass on a caller's thread (instant_train) is no thread of ours
+            passes_done = self._wait_for_training_passes(max(0.0, deadline - time.monotonic()))
+            if still_writing or not passes_done:
+                # removed once they stop, never under them; a process that
+                # exits first leaves the directory, as a killed one does
+                LOG.warning(f"padatious: training still running "
+                            f"after {self._EPHEMERAL_SHUTDOWN_WAIT_S:.0f} s; the ephemeral "
+                            f"cache {self._ephemeral_cache} is removed when they end")
+                Thread(target=self._remove_ephemeral_cache_after,
+                       args=(self._ephemeral_cache, still_writing),
+                       name="padatious-ephemeral-cache-cleanup", daemon=True).start()
+            else:
+                self._remove_ephemeral_cache(self._ephemeral_cache)
         self.bus.remove('padatious:register_intent', self.register_intent)
         self.bus.remove('padatious:register_entity', self.register_entity)
         self.bus.remove('intent.service.padatious.get', self.handle_get_padatious)

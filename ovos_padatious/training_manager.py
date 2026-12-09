@@ -12,15 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from functools import partial
-from os.path import join, isfile, splitext
+from os.path import join, isfile
 from typing import List, Type, Union
 
 from ovos_utils.log import LOG
 
-import ovos_padatious
+from ovos_padatious.version import __version__
+from ovos_padatious.cache_store import commit_entry, staging_directory, touch_entry
 from ovos_padatious.trainable import Trainable
 from ovos_padatious.train_data import TrainData
 from ovos_padatious.util import has_combining_marks, lines_hash
+
+
+#: What the hash of every cached network is salted with: the installed version.
+CACHE_VERSION = __version__
 
 
 def _train_and_save(obj: Trainable, cache: str, data: TrainData, print_updates: bool) -> None:
@@ -34,7 +39,11 @@ def _train_and_save(obj: Trainable, cache: str, data: TrainData, print_updates: 
         print_updates (bool): Whether to print updates during training.
     """
     obj.train(data)
-    obj.save(cache)
+    # saved beside the cache and moved in with the hash last, so a process
+    # killed mid-save never leaves a hash that names half-written networks
+    with staging_directory(cache) as staging:
+        obj.save(staging)
+        commit_entry(staging, cache, obj.name)
     if print_updates:
         LOG.debug(f'Saving {obj.name} to cache ({cache})')
 
@@ -112,11 +121,13 @@ class TrainingManager:
         else:
             hash_fn = join(self.cache, name + '.hash')
             old_hsh = None
-            min_ver = splitext(ovos_padatious.__version__)[0]
             # cache format 2: entities persist their value set in a .samples
             # sidecar for the exact-match path; salting the hash retrains
-            # pre-sidecar caches once so the sidecar exists everywhere
-            salt = [min_ver, "format2"]
+            # pre-sidecar caches once so the sidecar exists everywhere.
+            # The whole version: training code changes in alphas and patch
+            # releases too, and a network trained by other code must not load
+            # as unchanged.
+            salt = [CACHE_VERSION, "format2"]
             if has_combining_marks(lines):
                 # tokenize() keeps a combining mark inside its word since
                 # #178; a network trained on the old split tokens must not
@@ -145,6 +156,7 @@ class TrainingManager:
                 try:
                     LOG.debug(f"Loading {name} from intent cache")
                     _replace_live_object(self.cls.from_file(name=name, folder=self.cache))
+                    touch_entry(self.cache, name)
                 except Exception as e:
                     LOG.error(f"Failed to load intent from cache: {name} - {str(e)}")
                     retrain = True
