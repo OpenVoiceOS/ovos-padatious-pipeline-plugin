@@ -623,3 +623,57 @@ def test_no_training_pass_starts_after_shutdown(tmp_path: Path) -> None:
     pipeline.shutdown()
     pipeline._spawn_background_trainer()
     assert pipeline._background_trainer is None
+
+
+def test_shutdown_waits_for_an_instant_train_pass_before_it_removes_the_ephemeral_cache(
+        tmp_path: Path) -> None:
+    """instant_train trains on the caller's thread, which is no thread of the pipeline."""
+    import threading
+
+    pipeline = _pipeline({"persistent_intent_cache": False, "instant_train": True})
+    pipeline._EPHEMERAL_SHUTDOWN_WAIT_S = 0.05
+    ephemeral = pipeline.intent_cache_dir
+    lang_dir = next(iter(pipeline.containers.values())).cache_dir
+    container = next(iter(pipeline.containers.values()))
+    inside, release = threading.Event(), threading.Event()
+
+    def slow_train(*args, **kwargs):
+        inside.set()
+        release.wait(10)
+        Path(lang_dir, "late.intent.net").write_text("n")
+
+    with patch.object(type(container), "needs_compile", new_callable=lambda: property(lambda self: True)), \
+            patch.object(container, "train", slow_train):
+        caller = threading.Thread(target=pipeline.train, daemon=True)  # a bus handler thread
+        caller.start()
+        assert inside.wait(5)
+        pipeline.shutdown()
+        assert os.path.isdir(lang_dir)  # never removed under the pass
+        release.set()
+        caller.join(5)
+    deadline = time.monotonic() + 5
+    while os.path.exists(ephemeral) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not os.path.exists(ephemeral)
+
+
+def test_no_instant_train_pass_starts_after_shutdown(tmp_path: Path) -> None:
+    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache"), "instant_train": True})
+    container = next(iter(pipeline.containers.values()))
+    pipeline.shutdown()
+    with patch.object(type(container), "needs_compile", new_callable=lambda: property(lambda self: True)), \
+            patch.object(container, "train") as train:
+        pipeline.train()
+    train.assert_not_called()
+
+
+def test_the_background_worker_stops_after_shutdown_instead_of_spinning(tmp_path: Path) -> None:
+    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache")})
+    container = next(iter(pipeline.containers.values()))
+    with patch.object(type(container), "needs_compile", new_callable=lambda: property(lambda self: True)), \
+            patch.object(type(container), "_wait_for_quiet", lambda self: None):
+        pipeline.shutdown()
+        worker = __import__("threading").Thread(target=pipeline._train_worker, daemon=True)
+        worker.start()
+        worker.join(2)
+        assert not worker.is_alive()

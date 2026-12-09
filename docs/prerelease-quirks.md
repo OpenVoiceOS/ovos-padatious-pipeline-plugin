@@ -29,7 +29,8 @@ This page tracks user-visible behavior changes since the last stable release,
   removed. A value that is not a finite number of at least 0 logs a warning
   and uses 512.
 - `persistent_intent_cache: false` trains into a temporary directory that
-  shutdown removes once every training pass in progress has finished; no
+  shutdown removes once every training pass in progress has finished, the
+  background ones and an `instant_train` pass on a caller's thread alike; no
   pass starts after shutdown. Shutdown waits 30 s for them, then returns and
   leaves the removal to a background thread that runs when the last pass
   ends. A process that exits or is killed first cannot run that cleanup:
