@@ -4,6 +4,44 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
+## Unreleased — the trained-model cache is atomic, bounded and versioned
+
+- A cached model is reused only when it was trained by the same
+  `ovos-padatious` version. Before, the major and minor version were
+  compared. The first start after any upgrade trains every intent again, in
+  the background.
+- A model is saved to a staging directory and its hash is moved in last. A
+  process killed during a save no longer leaves a hash that names a
+  half-written or older network. Two pipelines that share one cache
+  directory (both on the default path) commit one at a time: each commit
+  holds an exclusive lock on `.commit.lock` in the language directory
+  (`flock`, so this holds on POSIX systems).
+- `intent_cache_max_mb` (default 512) is a pruning threshold checked at
+  start, not a cap. Only model entries count toward it, in the language
+  directories that hold the `.padatious-intent-cache` marker. A cache above
+  it loses the models that were used longest ago, down to 90 % of the
+  threshold. `0` means no limit. Each start also removes, in those
+  directories, the network files that no hash owns (left by a killed commit)
+  and that are older than an hour, whatever the threshold is. Pruning takes
+  the same commit lock, so it never removes a network that a commit moves
+  in, and start waits while another process commits into the same
+  directory. A directory that cannot be locked is skipped. Other files and directories under `intent_cache` are never counted or
+  removed. A value that is not a finite number of at least 0 logs a warning
+  and uses 512.
+- `persistent_intent_cache: false` trains into a temporary directory that
+  shutdown removes once every training pass in progress has finished, the
+  background ones and an `instant_train` pass on a caller's thread alike; no
+  pass starts after shutdown. Shutdown waits 30 s for them, then returns and
+  leaves the removal to a background thread that runs when the last pass
+  ends. A process that exits or is killed first cannot run that cleanup:
+  its directory stays on disk, and the next start uses a new one.
+- The check for combining marks that every registration runs takes 1 to
+  70 µs for a 200-line intent instead of 25 ms (measured on Python 3.14,
+  with the set below already built). ASCII-only lines are answered without
+  the set. The first check of a process that meets a non-ASCII line builds
+  the set of every combining mark once, 0.2 to 0.3 s, as it did for the
+  regex class it replaced; the timings above exclude it.
+
 ## 2.0.13a3 — re-registration cache invalidation and bounded compile retries
 
 Two more gaps in the 2.0.13a2 entry below, found by a further adversarial
