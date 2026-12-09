@@ -25,7 +25,8 @@ This page tracks user-visible behavior changes since the last stable release,
   (`padaos-patterns.json`) are never removed, so they can keep the cache
   above it, and the cache grows again until the next start.
 - `persistent_intent_cache: false` trains into a temporary directory that
-  shutdown removes once every training pass in progress has finished; no
+  shutdown removes once every training pass in progress has finished, the
+  background ones and an `instant_train` pass on a caller's thread alike; no
   pass starts after shutdown. Shutdown waits 30 s for them, then returns and
   leaves the removal to a background thread that runs when the last pass
   ends. A process that exits or is killed first cannot run that cleanup:

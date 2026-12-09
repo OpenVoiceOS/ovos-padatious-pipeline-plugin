@@ -25,8 +25,8 @@ from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from functools import lru_cache
 from os.path import expanduser, isfile
-from threading import Event, Lock, RLock, Thread, current_thread
-from typing import Optional, Dict, List, Tuple, Union, Type
+from threading import Condition, Event, Lock, RLock, Thread, current_thread, get_ident
+from typing import Optional, Dict, List, Set, Tuple, Union, Type
 
 import snowballstemmer
 from ovos_config.config import Configuration
@@ -366,6 +366,11 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         self._background_trainer: Optional[Thread] = None
         # set by shutdown(): no training pass starts after it
         self._shutting_down = False
+        # threads inside a training pass (_train_sync), background or
+        # instant_train, so shutdown can wait for them before it removes an
+        # ephemeral cache; notified under _train_spawn_lock when one leaves
+        self._training_threads: Set[int] = set()
+        self._training_threads_changed = Condition(self._train_spawn_lock)
         core_config = Configuration()
         self.lang = standardize_lang(core_config.get("lang", "en-US"))
         langs = core_config.get('secondary_langs') or []
@@ -758,6 +763,10 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         never succeed.
         """
         while True:
+            with self._train_spawn_lock:
+                if self._shutting_down:  # _train_sync refuses: stop, do not spin
+                    self._retire()
+                    return
             pending = [lang for lang, engine in self.containers.items()
                       if engine.needs_compile and lang not in self._compile_giveup]
             if not pending:
@@ -785,6 +794,28 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             self._train_sync(only_langs=set(due))
 
     def _train_sync(self, only_langs: Optional[set] = None) -> None:
+        """Run a blocking training pass unless shutdown has started.
+
+        Every pass goes through here, on the background worker or on the
+        caller's thread under ``instant_train``; shutdown waits for the
+        passes recorded here before it removes an ephemeral cache.
+
+        Args:
+            only_langs: restrict this pass to these langs; ``None`` attempts
+                every dirty lang (see ``_train_pass``).
+        """
+        with self._train_spawn_lock:
+            if self._shutting_down:
+                return
+            self._training_threads.add(get_ident())
+        try:
+            self._train_pass(only_langs)
+        finally:
+            with self._train_spawn_lock:
+                self._training_threads.discard(get_ident())
+                self._training_threads_changed.notify_all()
+
+    def _train_pass(self, only_langs: Optional[set] = None) -> None:
         """Blocking training pass - called either from the background
         worker's own thread (the normal case) or directly on the calling
         thread under ``instant_train`` (an explicit, opt-in exception -
@@ -1757,8 +1788,23 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
                 return
         LOG.warning(f"padatious: the ephemeral cache {path} could not be removed")
 
+    def _wait_for_training_passes(self, timeout: Optional[float]) -> bool:
+        """Wait until no other thread is inside a training pass.
+
+        Args:
+            timeout: Seconds to wait at most; ``None`` waits as long as it takes.
+
+        Returns:
+            bool: Whether none is left (the caller's own pass never counts).
+        """
+        me = get_ident()
+        with self._train_spawn_lock:
+            return self._training_threads_changed.wait_for(
+                lambda: not (self._training_threads - {me}), timeout=timeout)
+
     def _remove_ephemeral_cache_after(self, path: str, writers: List[Thread]) -> None:
-        """Wait for every training pass in ``writers`` to end, then remove ``path``.
+        """Wait for every thread in ``writers`` and every training pass to end,
+        then remove ``path``.
 
         Args:
             path (str): The ephemeral cache directory.
@@ -1766,6 +1812,7 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         """
         for writer in writers:
             writer.join()
+        self._wait_for_training_passes(None)
         self._remove_ephemeral_cache(path)
 
     def shutdown(self):
@@ -1785,10 +1832,12 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             for writer in writers:
                 writer.join(timeout=max(0.0, deadline - time.monotonic()))
             still_writing = [w for w in writers if w.is_alive()]
-            if still_writing:
+            # a pass on a caller's thread (instant_train) is no thread of ours
+            passes_done = self._wait_for_training_passes(max(0.0, deadline - time.monotonic()))
+            if still_writing or not passes_done:
                 # removed once they stop, never under them; a process that
                 # exits first leaves the directory, as a killed one does
-                LOG.warning(f"padatious: {len(still_writing)} training pass(es) still running "
+                LOG.warning(f"padatious: training still running "
                             f"after {self._EPHEMERAL_SHUTDOWN_WAIT_S:.0f} s; the ephemeral "
                             f"cache {self._ephemeral_cache} is removed when they end")
                 Thread(target=self._remove_ephemeral_cache_after,
