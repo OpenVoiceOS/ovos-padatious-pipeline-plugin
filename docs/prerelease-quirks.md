@@ -17,11 +17,13 @@ This page tracks user-visible behavior changes since the last stable release,
   holds an exclusive lock on `.commit.lock` in the language directory
   (`flock`, so this holds on POSIX systems).
 - `intent_cache_max_mb` (default 512) is a pruning threshold checked at
-  start, not a cap: a cache above it first loses the networks no hash owns
-  (left by a killed commit, older than an hour), then its least recently
-  used models, down to 90 % of the threshold. Files that are not models
-  (`padaos-patterns.json`) are never removed, so they can keep the cache
-  above it, and the cache grows again until the next start.
+  start, not a cap. Only model entries count toward it, in the language
+  directories that hold the `.padatious-intent-cache` marker. A cache above
+  it first loses the networks no hash owns (left by a killed commit, older
+  than an hour), then the models that were used longest ago, down to 90 % of
+  the threshold. Other files and directories under `intent_cache` are never
+  counted or removed. A value that is not a finite number of at least 0
+  logs a warning and uses 512.
 - `persistent_intent_cache: false` trains into a temporary directory that
   shutdown removes after any training pass in progress has finished. A
   process that is killed cannot run that cleanup: its directory stays on

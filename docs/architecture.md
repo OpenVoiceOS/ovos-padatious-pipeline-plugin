@@ -161,7 +161,7 @@ Each cache hit refreshes the modification time of the hash. At start,
 younger one may belong to a process that is saving), and `cache_store.prune_cache`
 removes the network files no hash owns (`cache_store.orphan_files`, older than
 an hour). When the entries of all marked directories together are larger than
-`intent_cache_max_mb`, it then removes the least recently used models. Only
+`intent_cache_max_mb`, it then removes the models that were used longest ago. Only
 entry files count toward the limit: staging directories, `padaos-patterns.json`
 and `.commit.lock` do not. A save never recreates a cache directory that is
 gone.
