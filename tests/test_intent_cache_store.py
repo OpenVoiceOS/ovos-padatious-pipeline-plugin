@@ -22,7 +22,8 @@ import pytest
 
 from ovos_padatious import IntentContainer
 from ovos_padatious import training_manager
-from ovos_padatious.cache_store import (STAGING_PREFIX, cache_entries, cache_size, commit_entry,
+from ovos_padatious.cache_store import (COMMIT_LOCK, STAGING_PREFIX, STALE_STAGING_SECONDS,
+                                        cache_entries, cache_size, commit_entry, orphan_files,
                                         prune_cache, remove_stale_staging, staging_directory,
                                         touch_entry)
 from ovos_padatious.intent import Intent
@@ -48,8 +49,11 @@ def _hashes(cache_dir: Path) -> List[str]:
 
 def test_a_restart_with_the_same_intents_trains_nothing(tmp_path: Path) -> None:
     _trained(tmp_path)
-    with patch.object(Intent, "train", side_effect=AssertionError("retrained")):
+    # TrainingManager.train catches what a training raises, so the call
+    # itself is what has to be absent; padaos would answer the query anyway
+    with patch.object(Intent, "train") as train:
         again = _trained(tmp_path)
+    train.assert_not_called()
     assert again.calc_intent("what time is it").name == "skill:time"
 
 
@@ -298,3 +302,92 @@ def test_the_pipeline_prunes_a_cache_past_its_limit_on_start(tmp_path: Path) -> 
 def test_a_limit_that_is_not_a_number_does_not_stop_the_pipeline(tmp_path: Path) -> None:
     pipeline = _pipeline({"intent_cache": str(tmp_path / "cache"), "intent_cache_max_mb": "lots"})
     pipeline.shutdown()
+
+
+def _orphan(folder: Path, name: str, size: int, age: float) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b"o" * size)
+    when = time.time() - age
+    os.utime(path, (when, when))
+    return path
+
+
+def test_prune_removes_networks_no_hash_owns_before_any_entry(tmp_path: Path) -> None:
+    """A commit killed after it removed the hash leaves networks no entry owns."""
+    _entry(tmp_path / "en-US", "s:kept", 300, age=600)
+    orphan = _orphan(tmp_path / "en-US", "s:gone.intent.net", 1_100, age=7200)
+    sidecar = _orphan(tmp_path / "en-US", "s:gone.pos.{x}.l.ids", 50, age=7200)
+    patterns = tmp_path / "en-US" / "padaos-patterns.json"
+    patterns.write_text("{}")
+    assert prune_cache(str(tmp_path), max_bytes=1_000) == 0
+    assert not orphan.exists() and not sidecar.exists()
+    assert (tmp_path / "en-US" / "s:kept.hash").exists()
+    assert patterns.exists()
+
+
+def test_a_recent_network_without_a_hash_may_be_a_commit_in_progress(tmp_path: Path) -> None:
+    _orphan(tmp_path / "en-US", "s:moving.intent.net", 10, age=5)
+    old = _orphan(tmp_path / "en-US", "s:old.intent.net", 10, age=STALE_STAGING_SECONDS + 60)
+    (tmp_path / "en-US" / COMMIT_LOCK).write_text("")
+    assert orphan_files(str(tmp_path / "en-US")) == [str(old)]
+
+
+def test_a_commit_waits_for_another_committer(tmp_path: Path) -> None:
+    """Commits into one cache directory are serialized, also across processes (flock)."""
+    import fcntl
+    import threading
+
+    with staging_directory(str(tmp_path)) as staging:
+        Path(staging, "x.hash").write_text("h")
+        Path(staging, "x.intent.net").write_text("n")
+        holder = open(tmp_path / COMMIT_LOCK, "a")  # another process's open file
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        done = threading.Event()
+        worker = threading.Thread(target=lambda: (commit_entry(staging, str(tmp_path), "x"), done.set()))
+        worker.start()
+        assert not done.wait(0.3)
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        holder.close()
+        assert done.wait(5)
+        worker.join(5)
+    assert (tmp_path / "x.hash").read_text() == "h"
+
+
+def test_a_save_never_recreates_a_removed_cache_directory(tmp_path: Path) -> None:
+    gone = tmp_path / "removed"
+    with pytest.raises(FileNotFoundError):
+        with staging_directory(str(gone)):
+            pass
+    assert not gone.exists()
+
+
+@pytest.mark.parametrize("limit", ["inf", "1e309", float("inf"), "-inf", "nan"])
+def test_a_limit_that_is_not_finite_does_not_stop_the_pipeline(tmp_path: Path, limit) -> None:
+    _entry(tmp_path / "cache" / "en-US", "s:a", 10, age=10)
+    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache"), "intent_cache_max_mb": limit})
+    pipeline.shutdown()
+    assert (tmp_path / "cache" / "en-US" / "s:a.hash").exists()
+
+
+def test_shutdown_waits_for_training_before_it_removes_the_ephemeral_cache(tmp_path: Path) -> None:
+    import threading
+
+    pipeline = _pipeline({"persistent_intent_cache": False})
+    ephemeral = pipeline.intent_cache_dir
+    lang_dir = next(iter(pipeline.containers.values())).cache_dir
+    finished = threading.Event()
+
+    def late_pass():
+        time.sleep(0.3)  # a network still training when shutdown starts
+        Path(lang_dir, "late.intent.net").write_text("n")
+        finished.set()
+
+    trainer = threading.Thread(target=late_pass, daemon=True)
+    with pipeline._train_spawn_lock:
+        pipeline._background_trainer = trainer
+    trainer.start()
+    pipeline.shutdown()
+    assert finished.is_set()
+    assert not os.path.exists(ephemeral)
+

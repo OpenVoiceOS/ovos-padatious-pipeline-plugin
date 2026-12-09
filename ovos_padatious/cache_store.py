@@ -29,16 +29,26 @@ removed first when a cache grows past its limit.
 import os
 import shutil
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from typing import Dict, Iterator, List, Tuple
 
 from ovos_utils.log import LOG
 
+try:  # serializes commits between processes sharing a cache (POSIX)
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+
 #: Prefix of the per-save staging directories inside a cache directory.
 STAGING_PREFIX = ".staging-"
-#: A staging directory older than this belongs to a process that died.
+#: A staging directory older than this belongs to a process that died. Model
+#: files without a hash are left alone for as long: a commit may be moving them.
 STALE_STAGING_SECONDS = 3600.0
+#: The file every commit in one cache directory takes an exclusive lock on.
+COMMIT_LOCK = ".commit.lock"
+_commit_lock = threading.Lock()
 #: What follows ``<name>`` in the files of one entry (see the module docstring).
 _ENTRY_SUFFIXES = (".intent.", ".pos.", ".samples")
 _ENTRY_EXACT = (".pos",)
@@ -57,7 +67,10 @@ def staging_directory(cache_dir: str) -> Iterator[str]:
     Yields:
         str: The staging directory.
     """
-    os.makedirs(cache_dir, exist_ok=True)
+    # never recreated here: a cache directory removed on purpose (the
+    # ephemeral cache at shutdown) must not come back from a late save
+    if not os.path.isdir(cache_dir):
+        raise FileNotFoundError(cache_dir)
     staging = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=cache_dir)
     try:
         yield staging
@@ -69,7 +82,10 @@ def commit_entry(staging: str, cache_dir: str, name: str) -> None:
     """Move the entry ``name`` saved in ``staging`` into ``cache_dir``.
 
     The old ``<name>.hash`` is removed before any file is replaced and the new
-    one is moved in last, each with an atomic rename.
+    one is moved in last, each with an atomic rename. Commits into one cache
+    directory are serialized, between threads and between processes sharing
+    the directory (an exclusive ``flock`` on ``.commit.lock``), so one
+    committer's hash never ends up over another committer's networks.
 
     Args:
         staging (str): The directory ``save()`` wrote to.
@@ -82,14 +98,17 @@ def commit_entry(staging: str, cache_dir: str, name: str) -> None:
     hash_file = name + ".hash"
     if not os.path.isfile(os.path.join(staging, hash_file)):
         raise FileNotFoundError(os.path.join(staging, hash_file))
-    try:
-        os.remove(os.path.join(cache_dir, hash_file))
-    except FileNotFoundError:
-        pass
-    for file_name in sorted(os.listdir(staging)):
-        if file_name != hash_file:
-            os.replace(os.path.join(staging, file_name), os.path.join(cache_dir, file_name))
-    os.replace(os.path.join(staging, hash_file), os.path.join(cache_dir, hash_file))
+    with _commit_lock, open(os.path.join(cache_dir, COMMIT_LOCK), "a") as lock_file:
+        if fcntl is not None:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            os.remove(os.path.join(cache_dir, hash_file))
+        except FileNotFoundError:
+            pass
+        for file_name in sorted(os.listdir(staging)):
+            if file_name != hash_file:
+                os.replace(os.path.join(staging, file_name), os.path.join(cache_dir, file_name))
+        os.replace(os.path.join(staging, hash_file), os.path.join(cache_dir, hash_file))
 
 
 def touch_entry(cache_dir: str, name: str) -> None:
@@ -182,6 +201,49 @@ def cache_entries(cache_dir: str) -> Dict[str, Tuple[float, int, List[str]]]:
     return entries
 
 
+def _model_file(file_name: str) -> bool:
+    """Whether ``file_name`` has the shape of a saved network or its sidecar."""
+    return (file_name.endswith((".pos", ".samples"))
+            or ".intent." in file_name or ".pos." in file_name)
+
+
+def orphan_files(cache_dir: str, now: float = 0.0) -> List[str]:
+    """Model files no ``.hash`` owns, older than :data:`STALE_STAGING_SECONDS`.
+
+    A commit removes the old hash before it moves the networks in, so a
+    process killed in between leaves networks that no entry owns: never
+    loaded, never pruned as an entry. Files of another shape (the padaos
+    pattern cache, the commit lock) are not model files.
+
+    Args:
+        cache_dir (str): The cache directory of one language.
+        now (float): The current time; ``time.time()`` when 0.
+
+    Returns:
+        List[str]: Their paths.
+    """
+    now = now or time.time()
+    try:
+        files = [f for f in os.listdir(cache_dir)
+                 if os.path.isfile(os.path.join(cache_dir, f))]
+    except OSError:
+        return []
+    names = sorted((f[:-len(".hash")] for f in files if f.endswith(".hash")),
+                   key=len, reverse=True)
+    orphans = []
+    for file_name in files:
+        if file_name.endswith(".hash") or not _model_file(file_name) or _owner(file_name, names):
+            continue
+        path = os.path.join(cache_dir, file_name)
+        try:
+            if now - os.path.getmtime(path) < STALE_STAGING_SECONDS:
+                continue
+        except OSError:
+            continue
+        orphans.append(path)
+    return orphans
+
+
 def cache_size(cache_root: str) -> int:
     """Total bytes of every file under ``cache_root``.
 
@@ -206,8 +268,11 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
 
     It removes down to 90 % of the limit, so a cache at its limit is not
     pruned again on every start. Every language directory under
-    ``cache_root`` shares the limit. Files that belong to no entry (the
-    padaos pattern cache among them) are never removed here.
+    ``cache_root`` shares the limit. Model files no entry owns (left by a
+    commit that was killed, see :func:`orphan_files`) go first; then the
+    least recently used entries. Other files (the padaos pattern cache) are
+    never removed here, so the cache can stay above the limit when they
+    alone exceed it.
 
     Args:
         cache_root (str): The directory holding one cache directory per language.
@@ -222,6 +287,16 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
     if total <= max_bytes:
         return 0
     target = int(max_bytes * 0.9)
+    for folder in sorted(os.listdir(cache_root)):
+        path = os.path.join(cache_root, folder)
+        if os.path.isdir(path):
+            for orphan in orphan_files(path):
+                try:
+                    size = os.path.getsize(orphan)
+                    os.remove(orphan)
+                    total -= size
+                except OSError:
+                    pass
     candidates = []
     for folder in sorted(os.listdir(cache_root)):
         path = os.path.join(cache_root, folder)

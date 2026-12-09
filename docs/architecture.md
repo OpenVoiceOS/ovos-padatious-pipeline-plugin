@@ -144,10 +144,15 @@ renamed in, and the new hash is renamed in last. A process killed during a
 save leaves no hash, or a hash whose files are complete; the next start
 trains the intent again. A network that cannot be read is trained again.
 
-Each cache hit refreshes the modification time of the hash. At start,
-`cache_store.prune_cache` removes the least recently used models when the
-cache is larger than `intent_cache_max_mb`, and `remove_stale_staging` removes
-staging directories older than an hour.
+Commits into one language directory are serialized by an exclusive `flock`
+on `.commit.lock`, so pipelines sharing a cache cannot interleave a commit.
+
+Each cache hit refreshes the modification time of the hash. At start, when
+the cache is larger than `intent_cache_max_mb`, `cache_store.prune_cache`
+removes the network files no hash owns (`cache_store.orphan_files`, older than
+an hour) and then the least recently used models; `remove_stale_staging`
+removes staging directories older than an hour. A save never recreates a
+cache directory that is gone.
 
 ---
 [← OVOS Pipeline](ovos_pipeline.md) · [Home](README.md) · [Theory →](theory.md)

@@ -334,8 +334,10 @@ def _prepare_intent_cache(cache_root: str, langs: List[str], max_mb) -> None:
     """
     try:
         limit = int(float(max_mb) * 1_000_000)
-    except (TypeError, ValueError):
-        LOG.warning(f"intent_cache_max_mb must be a number, not {max_mb!r}; the cache is not limited")
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: "inf" and "1e309" are floats but not integers
+        LOG.warning(f"intent_cache_max_mb must be a finite number, not {max_mb!r}; "
+                    f"the cache is not limited")
         limit = 0
     try:
         for lang in langs:
@@ -691,6 +693,9 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
     # 2s, 4s, 8s, ... capped at 5 minutes, so a persistently broken compile
     # settles at one attempt every 5 minutes instead of retrying at
     # ``_wait_for_quiet``'s tight cadence forever.
+    #: How long shutdown waits for a training pass before it removes an
+    #: ephemeral cache (``persistent_intent_cache: false``).
+    _EPHEMERAL_SHUTDOWN_WAIT_S = 30.0
     _COMPILE_BACKOFF_BASE_S = 2.0
     _COMPILE_BACKOFF_CAP_S = 300.0
     _COMPILE_MAX_CONSECUTIVE_FAILURES = 5
@@ -1738,6 +1743,13 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         for container in self.containers.values():
             container.shutdown(wait=False)
         if self._ephemeral_cache:
+            # let a pass in progress finish its save before the directory
+            # goes; a save that comes later finds no directory and writes
+            # nothing (staging_directory never recreates it)
+            with self._train_spawn_lock:
+                trainer = self._background_trainer
+            if trainer is not None and trainer is not current_thread():
+                trainer.join(timeout=self._EPHEMERAL_SHUTDOWN_WAIT_S)
             shutil.rmtree(self._ephemeral_cache, ignore_errors=True)
         self.bus.remove('padatious:register_intent', self.register_intent)
         self.bus.remove('padatious:register_entity', self.register_entity)
