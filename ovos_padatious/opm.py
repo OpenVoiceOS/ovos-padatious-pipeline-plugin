@@ -364,6 +364,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         self.lock = RLock()
         self._train_spawn_lock = RLock()
         self._background_trainer: Optional[Thread] = None
+        # set by shutdown(): no training pass starts after it
+        self._shutting_down = False
         core_config = Configuration()
         self.lang = standardize_lang(core_config.get("lang", "en-US"))
         langs = core_config.get('secondary_langs') or []
@@ -655,6 +657,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         (that trains on whichever thread calls it) itself.
         """
         with self._train_spawn_lock:
+            if self._shutting_down:
+                return
             if self._background_trainer is not None and self._background_trainer.is_alive():
                 return
             self._background_trainer = Thread(target=self._guarded_train_worker, daemon=True)
@@ -1739,18 +1743,59 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             return closest_lang(standardize_lang(lang), list(self.containers.keys()))
         return None
 
+    @staticmethod
+    def _remove_ephemeral_cache(path: str) -> None:
+        """Remove the ephemeral cache directory ``path``, retrying a removal
+        that a late file made fail, and say so if it is still there.
+
+        Args:
+            path (str): The ephemeral cache directory.
+        """
+        for _ in range(3):
+            shutil.rmtree(path, ignore_errors=True)
+            if not os.path.exists(path):
+                return
+        LOG.warning(f"padatious: the ephemeral cache {path} could not be removed")
+
+    def _remove_ephemeral_cache_after(self, path: str, writers: List[Thread]) -> None:
+        """Wait for every training pass in ``writers`` to end, then remove ``path``.
+
+        Args:
+            path (str): The ephemeral cache directory.
+            writers (List[Thread]): The training threads still running at shutdown.
+        """
+        for writer in writers:
+            writer.join()
+        self._remove_ephemeral_cache(path)
+
     def shutdown(self):
+        with self._train_spawn_lock:
+            self._shutting_down = True
+            trainer = self._background_trainer
         for container in self.containers.values():
             container.shutdown(wait=False)
         if self._ephemeral_cache:
-            # let a pass in progress finish its save before the directory
-            # goes; a save that comes later finds no directory and writes
-            # nothing (staging_directory never recreates it)
-            with self._train_spawn_lock:
-                trainer = self._background_trainer
-            if trainer is not None and trainer is not current_thread():
-                trainer.join(timeout=self._EPHEMERAL_SHUTDOWN_WAIT_S)
-            shutil.rmtree(self._ephemeral_cache, ignore_errors=True)
+            # let the passes in progress finish their saves before the
+            # directory goes; a save that comes later finds no directory and
+            # writes nothing (staging_directory never recreates it)
+            writers = [trainer] + [getattr(c, "_background_trainer", None)
+                                   for c in self.containers.values()]
+            writers = [w for w in writers if w is not None and w is not current_thread()]
+            deadline = time.monotonic() + self._EPHEMERAL_SHUTDOWN_WAIT_S
+            for writer in writers:
+                writer.join(timeout=max(0.0, deadline - time.monotonic()))
+            still_writing = [w for w in writers if w.is_alive()]
+            if still_writing:
+                # removed once they stop, never under them; a process that
+                # exits first leaves the directory, as a killed one does
+                LOG.warning(f"padatious: {len(still_writing)} training pass(es) still running "
+                            f"after {self._EPHEMERAL_SHUTDOWN_WAIT_S:.0f} s; the ephemeral "
+                            f"cache {self._ephemeral_cache} is removed when they end")
+                Thread(target=self._remove_ephemeral_cache_after,
+                       args=(self._ephemeral_cache, still_writing),
+                       name="padatious-ephemeral-cache-cleanup", daemon=True).start()
+            else:
+                self._remove_ephemeral_cache(self._ephemeral_cache)
         self.bus.remove('padatious:register_intent', self.register_intent)
         self.bus.remove('padatious:register_entity', self.register_entity)
         self.bus.remove('intent.service.padatious.get', self.handle_get_padatious)

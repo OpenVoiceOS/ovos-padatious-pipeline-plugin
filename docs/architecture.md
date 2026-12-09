@@ -150,7 +150,11 @@ on `.commit.lock`, so pipelines sharing a cache cannot interleave a commit.
 Each cache hit refreshes the modification time of the hash. At start, when
 the cache is larger than `intent_cache_max_mb`, `cache_store.prune_cache`
 removes the network files no hash owns (`cache_store.orphan_files`, older than
-an hour) and then the least recently used models; `remove_stale_staging`
+an hour; newer ones are kept and not counted against the limit) and then the
+least recently used models. Both run under the commit lock
+(`cache_store._commit_guard`), and a model whose hash changed since the
+listing is skipped, so pruning never removes a network a commit is moving in;
+`remove_stale_staging`
 removes staging directories older than an hour. A save never recreates a
 cache directory that is gone.
 

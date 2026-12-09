@@ -18,19 +18,24 @@ This page tracks user-visible behavior changes since the last stable release,
   (`flock`, so this holds on POSIX systems).
 - `intent_cache_max_mb` (default 512) is a pruning threshold checked at
   start, not a cap: a cache above it first loses the networks no hash owns
-  (left by a killed commit, older than an hour), then its least recently
-  used models, down to 90 % of the threshold. Files that are not models
+  (left by a killed commit, older than an hour; newer ones are kept and not
+  counted, as another process may be committing them), then its least
+  recently used models, down to 90 % of the threshold. Pruning takes the
+  same commit lock, so it never removes a network a commit is moving in. Files that are not models
   (`padaos-patterns.json`) are never removed, so they can keep the cache
   above it, and the cache grows again until the next start.
 - `persistent_intent_cache: false` trains into a temporary directory that
-  shutdown removes after any training pass in progress has finished. A
-  process that is killed cannot run that cleanup: its directory stays on
-  disk, and the next start uses a new one.
+  shutdown removes once every training pass in progress has finished; no
+  pass starts after shutdown. Shutdown waits 30 s for them, then returns and
+  leaves the removal to a background thread that runs when the last pass
+  ends. A process that exits or is killed first cannot run that cleanup:
+  its directory stays on disk, and the next start uses a new one.
 - The check for combining marks that every registration runs takes 1 to
   70 µs for a 200-line intent instead of 25 ms (measured on Python 3.14,
-  after the first call). The first check of a process builds the set of
-  every combining mark once, 0.2 to 0.3 s, as it did for the regex
-  class it replaced.
+  with the set below already built). ASCII-only lines are answered without
+  the set. The first check of a process that meets a non-ASCII line builds
+  the set of every combining mark once, 0.2 to 0.3 s, as it did for the
+  regex class it replaced; the timings above exclude it.
 
 ## 2.0.13a3 — re-registration cache invalidation and bounded compile retries
 
