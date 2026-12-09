@@ -362,42 +362,44 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
     cache_dirs = _cache_dirs(cache_root)
     for path in cache_dirs:
         # under the commit lock: a commit in progress has networks no hash
-        # owns yet
-        with _commit_guard(path):
-            for orphan in orphan_files(path):
-                try:
-                    os.remove(orphan)
-                except OSError:
-                    pass
+        # owns yet. A directory that cannot be locked is skipped.
+        try:
+            with _commit_guard(path):
+                for orphan in orphan_files(path):
+                    try:
+                        os.remove(orphan)
+                    except OSError:
+                        pass
+        except OSError:
+            continue
     if max_bytes <= 0:
         return 0
-    total = cache_size(cache_root)
+    candidates = [(mtime, size, path, name, paths) for path in cache_dirs
+                  for name, (mtime, size, paths) in cache_entries(path).items()]
+    total = sum(size for _, size, _, _, _ in candidates)
     if total <= max_bytes:
         return 0
     target = int(max_bytes * 0.9)
-    candidates = []
-    for path in cache_dirs:
-        for name, (mtime, size, paths) in cache_entries(path).items():
-            candidates.append((mtime, size, path, name, paths))
     candidates.sort(key=lambda item: (item[0], item[3]))
     removed = 0
     for mtime, size, folder, name, paths in candidates:
         if total <= target:
             break
-        with _commit_guard(folder):
-            # committed or loaded again since the listing: its files are no
-            # longer the ones listed, or it is no longer the least used
-            try:
+        try:
+            with _commit_guard(folder):
+                # committed or loaded again since the listing: its files are no
+                # longer the ones listed, or it is no longer the least used
                 if os.path.getmtime(os.path.join(folder, name + ".hash")) != mtime:
                     continue
-            except OSError:
-                continue
-            # the hash first: what is left of an entry is never loaded again
-            for path in sorted(paths, key=lambda p: not p.endswith(".hash")):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+                # the hash first: what is left of an entry is never loaded again
+                for path in sorted(paths, key=lambda p: not p.endswith(".hash")):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+        except OSError:
+            # the entry is gone, or its directory cannot be locked
+            continue
         total -= size
         removed += 1
     LOG.info(f"padatious intent cache pruned: {removed} least recently used entries removed, "

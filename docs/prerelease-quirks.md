@@ -24,7 +24,8 @@ This page tracks user-visible behavior changes since the last stable release,
   directories, the network files that no hash owns (left by a killed commit)
   and that are older than an hour, whatever the threshold is. Pruning takes
   the same commit lock, so it never removes a network that a commit moves
-  in. Other files and directories under `intent_cache` are never counted or
+  in, and start waits while another process commits into the same
+  directory. A directory that cannot be locked is skipped. Other files and directories under `intent_cache` are never counted or
   removed. A value that is not a finite number of at least 0 logs a warning
   and uses 512.
 - `persistent_intent_cache: false` trains into a temporary directory that

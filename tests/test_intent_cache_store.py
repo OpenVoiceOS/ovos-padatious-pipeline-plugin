@@ -563,6 +563,24 @@ def test_an_entry_committed_again_since_the_listing_is_not_evicted(tmp_path: Pat
     assert (tmp_path / "en-US" / "s:old.intent.net").exists()
 
 
+def test_a_directory_that_cannot_be_locked_does_not_stop_the_pruning_of_the_others(
+        tmp_path: Path) -> None:
+    _entry(tmp_path / "aa", "s:locked", 600, age=900)
+    _entry(tmp_path / "bb", "s:old", 600, age=600)
+    _entry(tmp_path / "bb", "s:new", 600, age=10)
+    stale = _orphan(tmp_path / "bb", "s:gone.intent.net", 50, age=2 * STALE_STAGING_SECONDS)
+    os.chmod(tmp_path / "aa", 0o500)  # no .commit.lock can be made in it
+    try:
+        removed = prune_cache(str(tmp_path), max_bytes=1_500)
+    finally:
+        os.chmod(tmp_path / "aa", 0o700)
+    assert removed == 1
+    assert (tmp_path / "aa" / "s:locked.hash").exists()
+    assert not (tmp_path / "bb" / "s:old.hash").exists()
+    assert (tmp_path / "bb" / "s:new.hash").exists()
+    assert not stale.exists()
+
+
 def test_recent_networks_without_a_hash_never_make_an_entry_go(tmp_path: Path) -> None:
     """In-flight files of another process are not counted against the limit."""
     _entry(tmp_path / "en-US", "s:kept", 300, age=600)
