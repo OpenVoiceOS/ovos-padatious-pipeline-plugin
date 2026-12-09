@@ -120,6 +120,7 @@ Maps tokens to fixed indices for the neural network input vector. Backed by a pe
 ```
 <intent_cache>/
   <lang>/
+    .padatious-intent-cache         # marker: the cache created this directory
     <intent_name>.hash              # hash of the training lines; written last
     <intent_name>.intent.net        # serialised FANN network
     <intent_name>.intent.ids        # the network's vocabulary
@@ -147,12 +148,23 @@ trains the intent again. A network that cannot be read is trained again.
 Commits into one language directory are serialized by an exclusive `flock`
 on `.commit.lock`, so pipelines sharing a cache cannot interleave a commit.
 
-Each cache hit refreshes the modification time of the hash. At start, when
-the cache is larger than `intent_cache_max_mb`, `cache_store.prune_cache`
+The marker `.padatious-intent-cache` (`cache_store.MARKER`) is written into a
+language directory when the cache first saves into it. Cleanup touches only
+directories with the marker: `prune_cache` and `remove_stale_staging` skip
+every other directory under `<intent_cache>`, so files of other programs are
+never counted or removed. A directory of entries that an older version wrote
+has no marker; `cache_store.adopt_cache_dir` marks it at start, but only for a
+language the running pipeline serves.
+
+Each cache hit refreshes the modification time of the hash. At start,
+`remove_stale_staging` removes staging directories older than an hour (a
+younger one may belong to a process that is saving), and `cache_store.prune_cache`
 removes the network files no hash owns (`cache_store.orphan_files`, older than
-an hour) and then the least recently used models; `remove_stale_staging`
-removes staging directories older than an hour. A save never recreates a
-cache directory that is gone.
+an hour). When the entries of all marked directories together are larger than
+`intent_cache_max_mb`, it then removes the least recently used models. Only
+entry files count toward the limit: staging directories, `padaos-patterns.json`
+and `.commit.lock` do not. A save never recreates a cache directory that is
+gone.
 
 ---
 [← OVOS Pipeline](ovos_pipeline.md) · [Home](README.md) · [Theory →](theory.md)

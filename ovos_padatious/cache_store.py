@@ -22,6 +22,12 @@ staging directory first and moved in with its old hash removed first and the
 new hash moved last. A process killed at any moment leaves either no hash
 (the entry is retrained) or a hash whose files are all complete.
 
+Only directories the cache created are touched by cleanup: each language
+directory holds a :data:`MARKER` file, written when the cache first saves into
+it. A directory with entries but no marker (written by an older version) is
+adopted by :func:`adopt_cache_dir` when the running process serves its
+language; any other directory is left alone, size and all.
+
 Loading an entry refreshes the modification time of its hash, so the oldest
 hashes belong to the entries no registration asked for the longest: those are
 removed first when a cache grows past its limit.
@@ -46,12 +52,48 @@ STAGING_PREFIX = ".staging-"
 #: A staging directory older than this belongs to a process that died. Model
 #: files without a hash are left alone for as long: a commit may be moving them.
 STALE_STAGING_SECONDS = 3600.0
+#: Written into every language directory the cache creates or first saves
+#: into. Cleanup (pruning, staging removal) only touches directories with it.
+MARKER = ".padatious-intent-cache"
 #: The file every commit in one cache directory takes an exclusive lock on.
 COMMIT_LOCK = ".commit.lock"
 _commit_lock = threading.Lock()
 #: What follows ``<name>`` in the files of one entry (see the module docstring).
 _ENTRY_SUFFIXES = (".intent.", ".pos.", ".samples")
 _ENTRY_EXACT = (".pos",)
+
+
+def mark_cache_dir(cache_dir: str) -> None:
+    """Write :data:`MARKER` into ``cache_dir`` unless it is there."""
+    marker = os.path.join(cache_dir, MARKER)
+    if not os.path.isfile(marker):
+        with open(marker, "a"):
+            pass
+
+
+def adopt_cache_dir(cache_dir: str) -> bool:
+    """Mark a directory of entries that an older version wrote.
+
+    Args:
+        cache_dir (str): The cache directory of a language the process serves.
+
+    Returns:
+        bool: Whether the directory now carries the marker.
+    """
+    try:
+        names = os.listdir(cache_dir)
+    except OSError:
+        return False
+    if MARKER in names:
+        return True
+    if not any(n.endswith(".hash") for n in names):
+        return False
+    mark_cache_dir(cache_dir)
+    return True
+
+
+def _is_cache_dir(path: str) -> bool:
+    return os.path.isfile(os.path.join(path, MARKER))
 
 
 @contextmanager
@@ -71,6 +113,7 @@ def staging_directory(cache_dir: str) -> Iterator[str]:
     # ephemeral cache at shutdown) must not come back from a late save
     if not os.path.isdir(cache_dir):
         raise FileNotFoundError(cache_dir)
+    mark_cache_dir(cache_dir)
     staging = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=cache_dir)
     try:
         yield staging
@@ -98,6 +141,7 @@ def commit_entry(staging: str, cache_dir: str, name: str) -> None:
     hash_file = name + ".hash"
     if not os.path.isfile(os.path.join(staging, hash_file)):
         raise FileNotFoundError(os.path.join(staging, hash_file))
+    mark_cache_dir(cache_dir)
     with _commit_lock, open(os.path.join(cache_dir, COMMIT_LOCK), "a") as lock_file:
         if fcntl is not None:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
@@ -127,6 +171,8 @@ def touch_entry(cache_dir: str, name: str) -> None:
 def remove_stale_staging(cache_dir: str, now: float = 0.0) -> int:
     """Remove the staging directories a killed process left behind.
 
+    A directory without :data:`MARKER` is not the cache's and is left alone.
+
     Args:
         cache_dir (str): The cache directory of one language.
         now (float): The current time; ``time.time()`` when 0.
@@ -136,6 +182,8 @@ def remove_stale_staging(cache_dir: str, now: float = 0.0) -> int:
     """
     now = now or time.time()
     removed = 0
+    if not _is_cache_dir(cache_dir):
+        return 0
     try:
         names = os.listdir(cache_dir)
     except OSError:
@@ -244,8 +292,17 @@ def orphan_files(cache_dir: str, now: float = 0.0) -> List[str]:
     return orphans
 
 
+def _cache_dirs(cache_root: str) -> List[str]:
+    """The language directories under ``cache_root`` that carry the marker."""
+    paths = (os.path.join(cache_root, folder) for folder in sorted(os.listdir(cache_root)))
+    return [path for path in paths if _is_cache_dir(path)]
+
+
 def cache_size(cache_root: str) -> int:
-    """Total bytes of every file under ``cache_root``.
+    """Total bytes of the entries cleanup may remove.
+
+    Files that are not entries (staging directories, the padaos pattern
+    cache) and directories without :data:`MARKER` do not count.
 
     Args:
         cache_root (str): The directory holding one cache directory per language.
@@ -253,26 +310,20 @@ def cache_size(cache_root: str) -> int:
     Returns:
         int: The size in bytes.
     """
-    total = 0
-    for folder, _, files in os.walk(cache_root):
-        for file_name in files:
-            try:
-                total += os.path.getsize(os.path.join(folder, file_name))
-            except OSError:
-                pass
-    return total
+    return sum(size for path in _cache_dirs(cache_root)
+               for _, size, _ in cache_entries(path).values())
 
 
 def prune_cache(cache_root: str, max_bytes: int) -> int:
     """Remove the least recently used entries until the cache fits ``max_bytes``.
 
     It removes down to 90 % of the limit, so a cache at its limit is not
-    pruned again on every start. Every language directory under
-    ``cache_root`` shares the limit. Model files no entry owns (left by a
-    commit that was killed, see :func:`orphan_files`) go first; then the
-    least recently used entries. Other files (the padaos pattern cache) are
-    never removed here, so the cache can stay above the limit when they
-    alone exceed it.
+    pruned again on every start. The limit counts only entries, in the language
+    directories that carry :data:`MARKER`; every such directory shares it.
+    Model files no entry owns (left by a commit that was killed, see
+    :func:`orphan_files`) are removed first. Other files (the padaos pattern
+    cache, staging directories) and unmarked directories are never counted or
+    removed.
 
     Args:
         cache_root (str): The directory holding one cache directory per language.
@@ -281,28 +332,25 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
     Returns:
         int: How many entries were removed.
     """
-    if max_bytes <= 0 or not os.path.isdir(cache_root):
+    if not os.path.isdir(cache_root):
+        return 0
+    cache_dirs = _cache_dirs(cache_root)
+    for path in cache_dirs:
+        for orphan in orphan_files(path):
+            try:
+                os.remove(orphan)
+            except OSError:
+                pass
+    if max_bytes <= 0:
         return 0
     total = cache_size(cache_root)
     if total <= max_bytes:
         return 0
     target = int(max_bytes * 0.9)
-    for folder in sorted(os.listdir(cache_root)):
-        path = os.path.join(cache_root, folder)
-        if os.path.isdir(path):
-            for orphan in orphan_files(path):
-                try:
-                    size = os.path.getsize(orphan)
-                    os.remove(orphan)
-                    total -= size
-                except OSError:
-                    pass
     candidates = []
-    for folder in sorted(os.listdir(cache_root)):
-        path = os.path.join(cache_root, folder)
-        if os.path.isdir(path):
-            for name, (mtime, size, paths) in cache_entries(path).items():
-                candidates.append((mtime, size, path, name, paths))
+    for path in cache_dirs:
+        for name, (mtime, size, paths) in cache_entries(path).items():
+            candidates.append((mtime, size, path, name, paths))
     candidates.sort(key=lambda item: (item[0], item[3]))
     removed = 0
     for mtime, size, folder, name, paths in candidates:
@@ -317,5 +365,5 @@ def prune_cache(cache_root: str, max_bytes: int) -> int:
         total -= size
         removed += 1
     LOG.info(f"padatious intent cache pruned: {removed} least recently used entries removed, "
-             f"{total / 1e6:.1f} MB left (limit {max_bytes / 1e6:.1f} MB)")
+             f"{total / 1e6:.1f} MB of entries left (limit {max_bytes / 1e6:.1f} MB)")
     return removed
