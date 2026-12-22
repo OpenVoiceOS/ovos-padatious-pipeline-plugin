@@ -11,10 +11,13 @@ from unittest import mock
 from ovos_bus_client.message import Message
 from ovos_utils.messagebus import FakeBus
 
+from ovos_padatious import training_manager
 from ovos_padatious.entity import Entity
 from ovos_padatious.intent import Intent
 from ovos_padatious.intent_container import IntentContainer
+from ovos_padatious.negatives import Negatives
 from ovos_padatious.opm import PadatiousPipeline
+from ovos_padatious.training_manager import TrainingManager
 
 SKILLS = {
     "lights:on": ["turn on the {thing}", "switch the {thing} on"],
@@ -146,17 +149,70 @@ class TestStaleNegatives(unittest.TestCase):
             container.refresh()
         self.assertNotIn("lights:on", container.intent_names)
 
-    def test_a_failed_refresh_keeps_the_old_model_and_is_not_repeated(self):
+    def stale(self):
+        """A container on the trained cache where ``music:play`` changed, not refreshed."""
         self.boot(SKILLS)
         container = IntentContainer(self.cache)
         self.addCleanup(container.shutdown)
         for name, lines in CHANGED.items():
             container.add_intent(name, lines)
         container.train(refresh=False)
-        with mock.patch.object(Intent, "save", side_effect=OSError("disk full")):
+        self.trained.clear()
+        return container
+
+    def test_a_cache_that_cannot_be_written_stops_the_refresh(self):
+        self.boot(SKILLS, entities={"thing": ["lamp"], "song": ["yesterday"]})
+        for file_name in os.listdir(self.cache):  # as an older version leaves it
+            if file_name.endswith(".seen"):
+                os.remove(os.path.join(self.cache, file_name))
+        for _ in range(2):  # each start: nothing reaches the disk
+            container = IntentContainer(self.cache)
+            self.addCleanup(container.shutdown)
+            for name, lines in (("thing", ["lamp"]), ("song", ["yesterday"])):
+                container.add_entity(name, lines)
+            for name, lines in SKILLS.items():
+                container.add_intent(name, lines)
+            container.train(refresh=False)
+            self.trained.clear()
+            with mock.patch.object(Intent, "save", side_effect=OSError(28, "No space left on device")), \
+                    mock.patch.object(Entity, "save", side_effect=OSError(28, "No space left on device")):
+                container.refresh()
+                self.assertEqual(len(self.trained), 1)
+                self.assertFalse(container.needs_refresh)
+            self.assertCountEqual(container.intent_names, SKILLS)
+
+    def test_one_model_that_fails_does_not_stop_the_others(self):
+        container = self.stale()
+        real = Intent.train
+
+        def failing(obj, data):
+            if obj.name == "lights:on":
+                raise ValueError("bad model")
+            return real(obj, data)
+
+        with mock.patch.object(Intent, "train", failing):
             container.refresh()
+        self.assertIn("lights:off", self.trained)
         self.assertIn("lights:on", container.intent_names)
         self.assertFalse(container.needs_refresh)
+
+    def test_a_pass_inside_an_unchanged_registration_still_sees_its_lines(self):
+        manager = TrainingManager(Intent, self.cache)
+        manager.add("a:x", ["turn on the music"])
+        manager.train()
+        manager.add("b:y", ["turn on the {thing}"])
+        real = training_manager.lines_hash
+
+        def pass_in_between(lines):
+            with mock.patch.object(training_manager, "lines_hash", real):
+                manager.train()
+            return real(lines)
+
+        with mock.patch.object(training_manager, "lines_hash", pass_in_between):
+            manager.add("a:x", ["turn on the music"])
+        model = next(o for o in manager.objects if o.name == "b:y")
+        self.assertIn(manager.registered["a:x"], model.seen)
+        self.assertEqual(model.negatives, Negatives(manager.train_data).digest("b:y"))
 
 
 class TestPipelineRefresh(unittest.TestCase):
@@ -199,12 +255,30 @@ class TestPipelineRefresh(unittest.TestCase):
                 self.assertGreater(container.compiled_generation, generation)
 
     def test_no_refresh_while_registrations_arrive(self):
-        pipeline, container = self.pipeline(3600)
-        with mock.patch.object(IntentContainer, "_refresh") as refresh:
-            for name in CHANGED:
-                self.register(pipeline, name)
-            refresh.assert_not_called()
-        self.assertTrue(container.needs_refresh)
+        for config in ({}, {"disable_padaos": True}):
+            with self.subTest(config):
+                pipeline, container = self.pipeline(3600, **config)
+                with mock.patch.object(IntentContainer, "_refresh") as refresh:
+                    for name in CHANGED:
+                        self.register(pipeline, name)
+                    refresh.assert_not_called()
+                self.assertTrue(container.needs_refresh)
+
+    def test_an_unchanged_registration_restarts_the_quiet_time(self):
+        for disable_padaos in (False, True):
+            with self.subTest(disable_padaos=disable_padaos):
+                cache = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, cache, ignore_errors=True)
+                for _ in range(2):  # the second one loads everything from the cache
+                    container = IntentContainer(cache, disable_padaos=disable_padaos)
+                    self.addCleanup(container.shutdown)
+                    container.add_entity("thing", ["lamp"])
+                    entity_delay = container.refresh_delay
+                    container._last_dirty_at = 0.0
+                    container.add_intent("lights:on", SKILLS["lights:on"])
+                    self.assertGreater(entity_delay, 50)
+                    self.assertGreater(container.refresh_delay, 50)
+                    container.train()
 
 
 if __name__ == "__main__":

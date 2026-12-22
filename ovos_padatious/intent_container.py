@@ -176,11 +176,17 @@ class IntentContainer:
         def stopped() -> bool:
             return self._shutdown.is_set() or stop()
 
-        trained = self.intents.refresh(stopped) + self.entities.refresh(stopped)
+        try:
+            trained = self.intents.refresh(stopped) + self.entities.refresh(stopped)
+        except OSError as e:
+            LOG.error(f"the padatious intent cache cannot be written, models that other "
+                      f"intents made stale are not trained again: {e}")
+            self.intents.skip_refresh()
+            self.entities.skip_refresh()
+            trained = 1  # models before the failure may have been replaced
         if trained:
             self.entities.calc_ent_dict()
             self.compiled_generation += 1
-            LOG.info(f"padatious trained {trained} models again: lines of other intents changed")
 
     def _set_must_train(self, value: bool) -> None:
         """
@@ -307,6 +313,9 @@ class IntentContainer:
             blacklisted_words (List[str]): The intent never matches an utterance containing one of these.
             required_keywords (List[str]): When given, the intent matches only an utterance containing one of these.
         """
+        # at each registration, also one that changes nothing: _wait_for_quiet
+        # and the refresh wait for the last of them
+        self._last_dirty_at = time.monotonic()
         self.blacklisted_words[name] = blacklisted_words or []
         self.required_keywords[name] = required_keywords or []
         changed = self.intents.add(name, lines, reload_cache, must_train)
@@ -319,13 +328,6 @@ class IntentContainer:
         # pending training need this call knows nothing about.
         if changed:
             self._set_must_train(True)
-        elif self.padaos is not None:
-            # padaos.add_intent above always marks padaos dirty regardless
-            # of the cache hit (it has no hash-aware skip of its own), so
-            # the debounce window (_wait_for_quiet) still needs to see this
-            # as activity, or a burst of pure no-op replays never settles
-            # and padaos.must_compile is left stuck until a live query.
-            self._last_dirty_at = time.monotonic()
 
     @_save_args
     def add_entity(self, name: str, lines: List[str], reload_cache: bool = False, must_train: bool = True) -> None:
@@ -343,6 +345,7 @@ class IntentContainer:
             must_train (bool): Whether the model needs training after adding the entity.
         """
         Entity.verify_name(name)
+        self._last_dirty_at = time.monotonic()  # see add_intent
         changed = self.entities.add(
             Entity.wrap_name(name),
             lines,
@@ -353,8 +356,6 @@ class IntentContainer:
         # see add_intent: never dirty (and never clear) on a no-op replay
         if changed:
             self._set_must_train(True)
-        elif self.padaos is not None:
-            self._last_dirty_at = time.monotonic()
 
     @_save_args
     def load_entity(self, name: str, file_name: str, reload_cache: bool = False, must_train: bool = True) -> None:

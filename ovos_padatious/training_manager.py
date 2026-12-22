@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from functools import partial
+from os import replace
 from os.path import join, isfile
+from threading import Lock
 from typing import Callable, Dict, List, Type, Union
 
 from ovos_utils.log import LOG
@@ -75,6 +77,9 @@ class TrainingManager:
         self.train_data = TrainData()
         #: name -> registration_id of the lines in train_data
         self.registered: Dict[str, int] = {}
+        # train_data, registered and objects_to_train change together: a pass
+        # that copied only some of them would record lines it did not train on
+        self._lines_lock = Lock()
 
     def add(self, name: str, lines: List[str], reload_cache: bool = False, must_train: bool = True) -> bool:
         """
@@ -110,8 +115,11 @@ class TrainingManager:
         # drain of ~128 registrations left the previous, perfectly good
         # generation of intents unservable for minutes while the batch
         # compiled.
-        self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
-        self.train_data.remove_lines(name)
+        # The lines stay in the training data until the ones of this
+        # registration replace them, for a pass that starts in between.
+
+        def _unqueue() -> None:
+            self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
 
         def _replace_live_object(new_obj) -> None:
             self.objects = [i for i in self.objects if i.name != name]
@@ -119,6 +127,10 @@ class TrainingManager:
 
         if not must_train:
             LOG.debug(f"Loading {name} from intent cache")
+            with self._lines_lock:
+                _unqueue()
+                self.train_data.remove_lines(name)
+                self.registered.pop(name, None)
             _replace_live_object(self.cls.from_file(name=name, folder=self.cache))
             return False
         # general case: load resource (entity or intent) to training queue
@@ -162,11 +174,13 @@ class TrainingManager:
                 except Exception as e:
                     LOG.error(f"Failed to load intent from cache: {name} - {str(e)}")
                     retrain = True
-            if retrain:
-                LOG.debug(f"Queuing {name} for training")
-                self.objects_to_train.append(self.cls(name=name, hsh=new_hsh))
-            self.train_data.add_lines(name, lines)
-            self.registered[name] = registration_id(name, new_hsh)
+            with self._lines_lock:
+                _unqueue()
+                if retrain:
+                    LOG.debug(f"Queuing {name} for training")
+                    self.objects_to_train.append(self.cls(name=name, hsh=new_hsh))
+                self.train_data.add_lines(name, lines)
+                self.registered[name] = registration_id(name, new_hsh)
             return retrain
 
     def load(self, name: str, file_name: str, reload_cache: bool = False) -> None:
@@ -189,9 +203,10 @@ class TrainingManager:
             name (str): Name of the intent or entity to remove.
         """
         self.objects = [i for i in self.objects if i.name != name]
-        self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
-        self.train_data.remove_lines(name)
-        self.registered.pop(name, None)
+        with self._lines_lock:
+            self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
+            self.train_data.remove_lines(name)
+            self.registered.pop(name, None)
 
     def _unchecked(self, registered: Dict[str, int]) -> List[Trainable]:
         """The live objects trained without some of the ``registered`` lines.
@@ -220,13 +235,18 @@ class TrainingManager:
 
         Returns:
             int: How many objects were trained.
+
+        Raises:
+            OSError: The cache cannot be written. A model trained now would be
+                lost at the next start, so the pass ends.
         """
-        registered = dict(self.registered)
+        with self._lines_lock:
+            registered = dict(self.registered)
+            data = self.train_data.copy()
         unchecked = self._unchecked(registered)
         if not unchecked:
             return 0
         ids = frozenset(registered.values())
-        data = self.train_data.copy()
         negatives = Negatives(data)
         trained = 0
         for live in unchecked:
@@ -236,7 +256,10 @@ class TrainingManager:
                 digest = negatives.digest(live.name)
                 if digest == live.negatives:
                     live.seen |= ids
-                    live.save_seen(join(self.cache, live.name))
+                    with staging_directory(self.cache) as staging:
+                        live.save_seen(join(staging, live.name))
+                        record = live.name + '.intent.seen'
+                        replace(join(staging, record), join(self.cache, record))
                     continue
                 obj = self.cls(name=live.name, hsh=live.hash)
                 obj.negatives, obj.seen = digest, ids
@@ -246,10 +269,20 @@ class TrainingManager:
                 # a registration or removal during the training wins
                 self.objects = [obj if o is live else o for o in self.objects]
                 trained += 1
+            except OSError:
+                raise
             except Exception as e:
                 LOG.error(f"Error refreshing {live.name}: {e}")
                 live.seen |= ids  # not tried again before the next change or restart
+        if trained:
+            LOG.info(f"trained {trained} models again: lines of other objects changed")
         return trained
+
+    def skip_refresh(self) -> None:
+        """Keep the live models as they are until the next change or restart."""
+        registered = dict(self.registered)
+        for live in self._unchecked(registered):
+            live.seen |= frozenset(registered.values())
 
     def train(self, debug: bool = True, single_thread: Union[None, bool] = None,
               timeout: Union[None, int] = None) -> None:
@@ -266,11 +299,12 @@ class TrainingManager:
         if timeout is not None:
             LOG.warning("'timeout' argument is deprecated and will be ignored")
 
-        registered = frozenset(self.registered.values())
-        train_data = self.train_data.copy()  # copy for thread safety
+        with self._lines_lock:
+            registered = frozenset(self.registered.values())
+            train_data = self.train_data.copy()  # copy for thread safety
+            objs = list(self.objects_to_train)
         train = partial(_train_and_save, cache=self.cache, data=train_data, print_updates=debug)
 
-        objs = list(self.objects_to_train) # make a copy so its thread safe
         fails = []
         negatives = Negatives(train_data) if objs else None
         # Train objects sequentially. The previous, already-trained object
@@ -289,5 +323,6 @@ class TrainingManager:
             except Exception as e:
                 LOG.error(f"Error training {obj.name}: {e}")
                 fails.append(obj)
-        self.objects_to_train = [o for o in self.objects_to_train
-                                 if o not in objs or o in fails]
+        with self._lines_lock:
+            self.objects_to_train = [o for o in self.objects_to_train
+                                     if o not in objs or o in fails]

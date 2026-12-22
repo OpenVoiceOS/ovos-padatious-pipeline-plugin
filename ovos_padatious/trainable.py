@@ -47,11 +47,8 @@ class Trainable:
             self.seen = frozenset(struct.unpack(f'<{len(data) // 8 - 1}Q', data[8:]))
 
     def save_seen(self, prefix):
-        # replaced in one step: a refresh rewrites it beside a model in use
-        tmp = f'{prefix}.intent.seen.{os.getpid()}.tmp'
-        with open(tmp, 'wb') as f:
+        with open(prefix + '.intent.seen', 'wb') as f:
             f.write(self.negatives.ljust(8, b'\0') + struct.pack(f'<{len(self.seen)}Q', *sorted(self.seen)))
-        os.replace(tmp, prefix + '.intent.seen')
 
     def reuse(self, live):
         """Take from ``live``, trained on the same lines, what other objects do not affect."""
