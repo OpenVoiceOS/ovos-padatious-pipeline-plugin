@@ -11,7 +11,7 @@ an `IntentContainer` on the same `intent_cache/<lang>/` folder, so their padaos
 containers share `padaos-patterns.json`. Each used to write only the lines it
 compiled, so whichever saved last threw the others' lines away (in one OVOS
 the main container's 22,477 lines were replaced by OCP's 2), and the next
-start rewrote them all. A save now keeps the lines already in the file and
+start rewrote them all. A save keeps the lines already in the file and
 adds its own. A line no container uses any more stays in the file until
 `PATTERN_RULES_VERSION` changes; template lines are small.
 
