@@ -9,8 +9,7 @@ import os
 import tempfile
 import threading
 import unittest
-
-import pytest
+from unittest.mock import patch
 
 from ovos_padatious import padaos
 
@@ -25,7 +24,7 @@ def _lines(writer):
 def _save_each_line(path, writer, start):
     """Compile and save the lines of ``writer`` one at a time, each from a
     new container, as separate plugins on one cache folder do."""
-    start.wait()
+    start.wait(timeout=60)  # a writer that never starts fails the others, not hangs them
     for n, line in enumerate(_lines(writer)):
         container = padaos.IntentContainer(pattern_cache=path)
         container.add_intent(f"writer{writer}:line{n}", [line])
@@ -43,8 +42,15 @@ class TestConcurrentPatternCacheSaves(unittest.TestCase):
         expected = {line for writer in range(WRITERS) for line in _lines(writer)}
         self.assertEqual(expected - set(padaos._PatternCache(self.path)._load()), set())
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="ovos-padatious-pipeline-plugin#199")
+    def save_from_threads(self):
+        start = threading.Barrier(WRITERS)
+        writers = [threading.Thread(target=_save_each_line, args=(self.path, n, start))
+                   for n in range(WRITERS)]
+        for w in writers:
+            w.start()
+        for w in writers:
+            w.join()
+
     def test_processes_keep_each_others_lines(self):
         ctx = multiprocessing.get_context("spawn")
         start = ctx.Barrier(WRITERS)
@@ -59,14 +65,18 @@ class TestConcurrentPatternCacheSaves(unittest.TestCase):
             raise RuntimeError(f"writer exit codes: {[w.exitcode for w in writers]}")
         self.assert_no_line_lost()
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="ovos-padatious-pipeline-plugin#199")
     def test_threads_keep_each_others_lines(self):
-        start = threading.Barrier(WRITERS)
-        writers = [threading.Thread(target=_save_each_line, args=(self.path, n, start))
-                   for n in range(WRITERS)]
-        for w in writers:
-            w.start()
-        for w in writers:
-            w.join()
+        self.save_from_threads()
         self.assert_no_line_lost()
+
+    def test_threads_keep_each_others_lines_without_flock(self):
+        with patch.object(padaos, "fcntl", None):  # Windows
+            self.save_from_threads()
+        self.assert_no_line_lost()
+
+    def test_a_cache_that_cannot_be_locked_is_still_saved(self):
+        os.mkdir(f"{self.path}.lock")  # opening it for writing raises OSError
+        container = padaos.IntentContainer(pattern_cache=self.path)
+        container.add_intent("play", ["start {query}"])
+        container.compile()
+        self.assertIn("start {query}", padaos._PatternCache(self.path)._load())

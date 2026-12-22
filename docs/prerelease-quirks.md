@@ -4,6 +4,17 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
+## After 2.3.4a1 — concurrent saves of a padaos pattern cache keep every line
+
+Two processes or threads that save `padaos-patterns.json` at the same moment
+keep each other's lines. A save holds an exclusive lock on
+`padaos-patterns.json.lock`, an empty file next to the cache. Before, a save
+could overwrite the lines of a save that ran at the same time, and the next
+start rewrote them.
+
+On a system without `flock` (Windows) the lock covers only the threads of one
+process. A cache that cannot be locked is still saved.
+
 ## After 2.3.3a2 — containers sharing a padaos pattern cache keep each other's lines
 
 padatious' own pipeline, ovos-ocp-pipeline-plugin and ovos-persona each make
