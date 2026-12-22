@@ -109,7 +109,7 @@ That includes the lines of other intents, which are the negative samples; see [T
 | Parameter | Description |
 |---|---|
 | `debug` | Print a message for each intent being trained. |
-| `refresh` | Also train the unchanged intents that a change in other intents made stale. Pass `False` while registrations still arrive, and call `refresh()` after the last one. |
+| `refresh` | Also train the unchanged intents that a change in other intents made stale. Pass `False` while registrations still arrive, and call `refresh()` after the last one. The pass that a query starts in the background does not refresh. |
 | `force` | Train even if nothing has changed. |
 
 > **Note:** `single_thread` and `timeout` parameters are deprecated and ignored.

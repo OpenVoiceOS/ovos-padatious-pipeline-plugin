@@ -540,7 +540,7 @@ class IntentContainer:
     # Refreshing stale models is worth it only once, after the last skill has
     # registered. The old models answer in the meantime.
     _REFRESH_QUIET_S = 60.0
-    # how fast a worker that waits for the refresh notices a new registration
+    # how fast the pipeline's worker, while it waits for the refresh, notices a new registration
     _REFRESH_POLL_S = 0.25
 
     # How long a query may wait for the very first compile to publish:
@@ -580,19 +580,14 @@ class IntentContainer:
     def _background_train_loop(self) -> None:
         # a single worker keeps retraining until a pass completes without
         # must_train being re-armed by a registration that arrived mid-pass
-        while (self.needs_compile or self.needs_refresh) and not self._shutdown.is_set():
-            if self.needs_compile:
-                self._wait_for_quiet()
-            elif self.refresh_delay:
-                self._shutdown.wait(min(self.refresh_delay, self._REFRESH_POLL_S))
-                continue
+        while self.needs_compile and not self._shutdown.is_set():
+            self._wait_for_quiet()
             if self._shutdown.is_set():
                 return
             try:
-                if self.needs_compile:
-                    self.train(refresh=False)
-                else:
-                    self.refresh(stop=lambda: self.needs_compile)
+                # the refresh is left to the pipeline's worker or the next
+                # train(): this thread ends as soon as nothing is dirty
+                self.train(refresh=False)
             except Exception:
                 # The thread boundary is the end of the line: an exception
                 # raised here has nowhere to propagate to. Letting it
