@@ -11,7 +11,7 @@ compared an intent's own lines. A model stayed as it was when another intent
 changed, and an intent that trained before the last skill registered never saw
 the lines of the later skills.
 
-The cache now records what each model was trained against
+A record next to each model names what it was trained against
 (`<name>.intent.seen`). After 60 seconds without a registration, the
 background worker trains again the models whose view of the other intents
 changed. The old models answer in the meantime. A restart without a change
