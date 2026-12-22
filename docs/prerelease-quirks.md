@@ -13,8 +13,8 @@ the lines of the later skills.
 
 A record next to each model names what it was trained against
 (`<name>.intent.seen`). After 60 seconds without a registration, the
-background worker trains again the models whose view of the other intents
-changed. The old models answer in the meantime. A restart without a change
+background worker trains again the networks whose view of the other intents
+changed, those that find the slot values included. The old models answer in the meantime. A restart without a change
 trains nothing. Models from an older cache have no record, so each is trained
 again once.
 

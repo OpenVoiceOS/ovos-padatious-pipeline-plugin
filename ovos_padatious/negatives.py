@@ -88,6 +88,7 @@ class Negatives:
         #: for each position: its line, and its place in the line
         self._line_at = np.repeat(np.arange(len(lengths)), self._positions)
         self._place_at = np.arange(len(self._line_at)) - self._offsets[self._line_at]
+        self._to_end = self._positions[self._line_at] - self._place_at
         self._owners = np.array(owners, np.intp)
         self._word_hashes = np.array([xxh64_intdigest(w.encode()) for w in self._word_ids], np.uint64)
 
@@ -114,7 +115,7 @@ class Negatives:
 
         Args:
             name: The intent.
-            words: The words that this network has an input for.
+            words: The words that this network has an input for (EntityEdge.learn_words).
             direction: -1 for the left side of the slot, +1 for the right side.
         """
         known = np.zeros(len(self._word_ids), bool)
@@ -132,6 +133,9 @@ class Negatives:
         seen = np.zeros(self._offsets[-1], np.uint64)
         np.add.at(seen, position, _mix(self._word_hashes[self._words[entries]][entry]
                                        + distance.astype(np.uint64) * _MIX_WORDS))
-        end = self._positions[self._line_at] - self._place_at if direction > 0 else self._place_at + 1
-        rows = seen * _MIX_KNOWN + end.astype(np.uint64)
-        return xxh64_hexdigest(np.unique(rows[others[self._line_at]]).astype("<u8").tobytes())
+        end = self._to_end if direction > 0 else self._place_at + 1
+        # most positions see no known word: their row is only the distance to the end
+        near = seen != 0
+        ends = np.flatnonzero(np.bincount(end[~near & others[self._line_at]])).astype(np.uint64)
+        rows = seen[near] * _MIX_KNOWN + end[near].astype(np.uint64)
+        return xxh64_hexdigest(np.concatenate((ends, np.unique(rows))).astype("<u8").tobytes())

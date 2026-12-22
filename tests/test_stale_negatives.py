@@ -13,10 +13,12 @@ from ovos_utils.messagebus import FakeBus
 
 from ovos_padatious import training_manager
 from ovos_padatious.entity import Entity
+from ovos_padatious.entity_edge import EntityEdge
 from ovos_padatious.intent import Intent
 from ovos_padatious.intent_container import IntentContainer
 from ovos_padatious.negatives import Negatives
 from ovos_padatious.opm import PadatiousPipeline
+from ovos_padatious.simple_intent import SimpleIntent
 from ovos_padatious.training_manager import TrainingManager
 
 SKILLS = {
@@ -28,6 +30,25 @@ SKILLS = {
 # shares words with lights:on ("turn", "on", "the") and none with clock:time
 CHANGED = {**SKILLS, "music:play": SKILLS["music:play"] + ["turn on the music"]}
 
+
+# lines of ovos-ocp-pipeline-plugin and ovos-skill-alerts, en-US
+OCP = {
+    "ocp:play": ["play {query}", "start {query}"],
+    "ocp:next": ["next song", "play the next song", "go to the next song", "skip song"],
+}
+ALERTS = {
+    "alerts:change_media_properties": [
+        "(change|set|adjust|make) (my|the|my next|the next) {schedkind} to be (audible|playable|recorded)",
+        "(change|set|adjust|make) (my|the|my next|the next) {schedkind} to play {mediaform}",
+        "(change|set|adjust) (my|the|my next|the next) {schedkind} sound to {mediaform}",
+        "(set|make) my alarm to play {mediakind}",
+    ],
+    "alerts:create_reminder": [
+        "(set|create|add|schedule) a [new] reminder [to {reminder}] [at {date}]",
+        "remind (me|us) [to {reminder}] [at {date}]",
+        "remind me in {duration} [to {reminder}]",
+    ],
+}
 
 class TestStaleNegatives(unittest.TestCase):
     def setUp(self):
@@ -75,6 +96,42 @@ class TestStaleNegatives(unittest.TestCase):
             for name in ("lights:on", "lights:off"):
                 self.assertEqual(self.score(container, name, query),
                                  self.score(expected, name, query), (name, query))
+
+    def assert_answers_like_an_empty_cache(self, container, skills):
+        fresh = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, fresh, ignore_errors=True)
+        expected = self.boot(skills, cache=fresh)
+        for query in ("make my next alarm to play loud music", "change my alarm to play the news",
+                      "remind me to play the next song at noon", "play the next song",
+                      "play some jazz music", "start a reminder song"):
+            # the networks alone: padaos would hide them where a line matches exactly
+            got, want = ({m.name: (m.conf, m.matches) for m in c.intents.calc_intents(query, c.entities)}
+                         for c in (container, expected))
+            self.assertEqual(got, want, query)
+
+    def test_a_new_skill_gives_the_scores_and_slot_values_of_an_empty_cache(self):
+        for before, added in ((OCP, ALERTS), (ALERTS, OCP)):
+            with self.subTest(before=list(before)):
+                cache = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, cache, ignore_errors=True)
+                self.boot(before, cache=cache)
+                skills = {**before, **added}
+                self.assert_answers_like_an_empty_cache(self.boot(skills, cache=cache), skills)
+
+    def test_a_changed_skill_gives_the_scores_and_slot_values_of_an_empty_cache(self):
+        self.boot({**ALERTS, **OCP})
+        lines = OCP["ocp:next"] + ["put the next song on", "make the next song loud music"]
+        changed = {**ALERTS, **OCP, "ocp:next": lines}
+        self.assert_answers_like_an_empty_cache(self.boot(changed), changed)
+
+    def test_another_word_order_trains_only_the_slot_networks(self):
+        self.boot({"a:x": ["put {song} on now"], "b:y": ["put it on now"]})
+        with mock.patch.object(SimpleIntent, "train", autospec=True, side_effect=SimpleIntent.train) as intents, \
+                mock.patch.object(EntityEdge, "train", autospec=True, side_effect=EntityEdge.train) as slots:
+            self.boot({"a:x": ["put {song} on now"], "b:y": ["on it put now"]})
+        self.assertEqual([call.args[0].name for call in intents.call_args_list], ["b:y"])
+        self.assertEqual({(call.args[0].intent_name, call.args[0].key) for call in slots.call_args_list},
+                         {("a:x", "{song}.l"), ("a:x", "{song}.r")})
 
     def test_a_replaced_line_is_enough(self):
         self.boot({"a:x": ["open the door"], "b:y": ["the open window", "shut it"]})
