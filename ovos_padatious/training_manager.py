@@ -13,14 +13,15 @@
 # limitations under the License.
 from functools import partial
 from os.path import join, isfile, splitext
-from typing import List, Type, Union
+from typing import Callable, Dict, List, Type, Union
 
 from ovos_utils.log import LOG
 
 import ovos_padatious
+from ovos_padatious.negatives import Negatives
 from ovos_padatious.trainable import Trainable
 from ovos_padatious.train_data import TrainData
-from ovos_padatious.util import has_combining_marks, lines_hash
+from ovos_padatious.util import has_combining_marks, lines_hash, registration_id
 
 
 def _train_and_save(obj: Trainable, cache: str, data: TrainData, print_updates: bool) -> None:
@@ -61,6 +62,8 @@ class TrainingManager:
         self.objects: List[Trainable] = []
         self.objects_to_train: List[Trainable] = []
         self.train_data = TrainData()
+        #: name -> registration_id of the lines in train_data
+        self.registered: Dict[str, int] = {}
 
     def add(self, name: str, lines: List[str], reload_cache: bool = False, must_train: bool = True) -> bool:
         """
@@ -152,6 +155,7 @@ class TrainingManager:
                 LOG.debug(f"Queuing {name} for training")
                 self.objects_to_train.append(self.cls(name=name, hsh=new_hsh))
             self.train_data.add_lines(name, lines)
+            self.registered[name] = registration_id(name, new_hsh)
             return retrain
 
     def load(self, name: str, file_name: str, reload_cache: bool = False) -> None:
@@ -176,6 +180,65 @@ class TrainingManager:
         self.objects = [i for i in self.objects if i.name != name]
         self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
         self.train_data.remove_lines(name)
+        self.registered.pop(name, None)
+
+    def _unchecked(self, registered: Dict[str, int]) -> List[Trainable]:
+        """The live objects trained without some of the ``registered`` lines.
+
+        Lines that an object was trained with and that are not registered do
+        not count: while skills still load, most of them are missing.
+        """
+        ids = frozenset(registered.values())
+        return [o for o in list(self.objects) if o.name in registered and not ids <= o.seen]
+
+    @property
+    def needs_refresh(self) -> bool:
+        """Whether refresh() has an object to compare with the registered lines."""
+        return bool(self._unchecked(dict(self.registered)))
+
+    def refresh(self, stop: Callable[[], bool]) -> int:
+        """
+        Trains again each live object whose negative rows changed.
+
+        Every network trains against the lines of all other objects, so a new
+        or changed registration can make the others stale. The old model
+        answers until its replacement is ready.
+
+        Args:
+            stop: Checked before each object; the pass ends early when it returns True.
+
+        Returns:
+            int: How many objects were trained.
+        """
+        registered = dict(self.registered)
+        unchecked = self._unchecked(registered)
+        if not unchecked:
+            return 0
+        ids = frozenset(registered.values())
+        data = self.train_data.copy()
+        negatives = Negatives(data)
+        trained = 0
+        for live in unchecked:
+            if stop():
+                break
+            try:
+                digest = negatives.digest(live.name)
+                if digest == live.negatives:
+                    live.seen |= ids
+                    live.save_seen(join(self.cache, live.name))
+                    continue
+                obj = self.cls(name=live.name, hsh=live.hash)
+                obj.negatives, obj.seen = digest, ids
+                obj.reuse(live)
+                _train_and_save(obj, self.cache, data, False)
+                obj = self.cls.from_file(name=live.name, folder=self.cache)
+                # a registration or removal during the training wins
+                self.objects = [obj if o is live else o for o in self.objects]
+                trained += 1
+            except Exception as e:
+                LOG.error(f"Error refreshing {live.name}: {e}")
+                live.seen |= ids  # not tried again before the next change or restart
+        return trained
 
     def train(self, debug: bool = True, single_thread: Union[None, bool] = None,
               timeout: Union[None, int] = None) -> None:
@@ -192,11 +255,13 @@ class TrainingManager:
         if timeout is not None:
             LOG.warning("'timeout' argument is deprecated and will be ignored")
 
+        registered = frozenset(self.registered.values())
         train_data = self.train_data.copy()  # copy for thread safety
         train = partial(_train_and_save, cache=self.cache, data=train_data, print_updates=debug)
 
         objs = list(self.objects_to_train) # make a copy so its thread safe
         fails = []
+        negatives = Negatives(train_data) if objs else None
         # Train objects sequentially. The previous, already-trained object
         # for each name (if any) is left serving matches in ``self.objects``
         # the entire time - each name's swap only happens right below, once
@@ -205,6 +270,7 @@ class TrainingManager:
         # any given intent/entity, never a gap where it briefly vanishes.
         for obj in objs:
             try:
+                obj.negatives, obj.seen = negatives.digest(obj.name), registered
                 train(obj)
                 new_obj = self.cls.from_file(name=obj.name, folder=self.cache)
                 self.objects = [i for i in self.objects if i.name != obj.name]

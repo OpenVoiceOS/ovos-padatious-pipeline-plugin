@@ -98,16 +98,18 @@ Remove a registered entity.
 #### `train`
 
 ```python
-train(debug: bool = True, force: bool = False) -> bool
+train(debug: bool = True, force: bool = False, refresh: bool = True) -> bool
 ```
 
 Train all intents and entities that have changed since the last training run. Returns `True` on success.
 
 Hash-based caching means only intents/entities whose training data has changed are actually re-trained.
+That includes the lines of other intents, which are the negative samples; see [Theory](theory.md#caching-and-incremental-training).
 
 | Parameter | Description |
 |---|---|
 | `debug` | Print a message for each intent being trained. |
+| `refresh` | Also train the unchanged intents that a change in other intents made stale. Pass `False` while registrations still arrive, and call `refresh()` after the last one. |
 | `force` | Train even if nothing has changed. |
 
 > **Note:** `single_thread` and `timeout` parameters are deprecated and ignored.

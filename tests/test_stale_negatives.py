@@ -1,0 +1,211 @@
+"""A network trains against the lines of all other intents, so it has to be
+trained again when those lines change what the network sees. A restart that
+changes nothing must still train nothing, whatever the order and the timing
+of the registrations."""
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+from ovos_bus_client.message import Message
+from ovos_utils.messagebus import FakeBus
+
+from ovos_padatious.entity import Entity
+from ovos_padatious.intent import Intent
+from ovos_padatious.intent_container import IntentContainer
+from ovos_padatious.opm import PadatiousPipeline
+
+SKILLS = {
+    "lights:on": ["turn on the {thing}", "switch the {thing} on"],
+    "lights:off": ["turn off the {thing}", "switch the {thing} off"],
+    "music:play": ["play {song}", "put on some {genre} music"],
+    "clock:time": ["what time is it", "tell me the time"],
+}
+# shares words with lights:on ("turn", "on", "the") and none with clock:time
+CHANGED = {**SKILLS, "music:play": SKILLS["music:play"] + ["turn on the music"]}
+
+
+class TestStaleNegatives(unittest.TestCase):
+    def setUp(self):
+        self.cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.cache, ignore_errors=True)
+        self.trained = []
+        for cls in (Intent, Entity):
+            real = cls.train
+
+            def counting(obj, data, real=real):
+                self.trained.append(obj.name)
+                return real(obj, data)
+
+            patcher = mock.patch.object(cls, "train", counting)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def boot(self, skills, cache=None, passes=(), entities=None):
+        """Register ``skills`` in order; train after each name in ``passes`` and at the end."""
+        self.trained.clear()
+        container = IntentContainer(cache or self.cache)
+        self.addCleanup(container.shutdown)
+        for name, lines in (entities or {}).items():
+            container.add_entity(name, lines)
+        for name, lines in skills.items():
+            container.add_intent(name, lines)
+            if name in passes:
+                container.train(refresh=False)
+        container.train()
+        return container
+
+    @staticmethod
+    def score(container, name, query):
+        return next(m.conf for m in container.calc_intents(query) if m.name == name)
+
+    def test_a_changed_intent_retrains_the_ones_that_see_its_lines(self):
+        self.boot(SKILLS)
+        container = self.boot(CHANGED)
+        self.assertIn("lights:on", self.trained)
+        self.assertNotIn("clock:time", self.trained)
+        fresh = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, fresh, ignore_errors=True)
+        expected = self.boot(CHANGED, cache=fresh)
+        for query in ("turn on the music", "turn on the lamp", "turn the music"):
+            for name in ("lights:on", "lights:off"):
+                self.assertEqual(self.score(container, name, query),
+                                 self.score(expected, name, query), (name, query))
+
+    def test_a_replaced_line_is_enough(self):
+        self.boot({"a:x": ["open the door"], "b:y": ["the open window", "shut it"]})
+        self.boot({"a:x": ["open the door"], "b:y": ["the window", "shut it"]})
+        self.assertCountEqual(self.trained, ["a:x", "b:y"])
+
+    def test_a_new_intent_retrains_the_ones_that_see_its_lines(self):
+        self.boot(SKILLS)
+        self.boot({**SKILLS, "tv:on": ["turn on the television"]})
+        self.assertIn("lights:on", self.trained)
+
+    def test_a_changed_entity_retrains_the_other_entities(self):
+        self.boot(SKILLS, entities={"thing": ["lamp", "big lamp"], "song": ["yesterday"]})
+        self.boot(SKILLS, entities={"thing": ["lamp", "big lamp"], "song": ["yesterday", "the lamp"]})
+        self.assertCountEqual(self.trained, ["{thing}", "{song}"])
+
+    def test_a_restart_without_a_change_trains_nothing(self):
+        self.boot(SKILLS)
+        backwards = dict(reversed(list(SKILLS.items())))
+        self.boot(backwards)
+        self.assertEqual(self.trained, [])
+        # passes that run while most skills are still missing
+        self.boot(SKILLS, passes=SKILLS)
+        self.assertEqual(self.trained, [])
+        self.trained.clear()
+        container = IntentContainer(self.cache)
+        self.addCleanup(container.shutdown)
+        for name, lines in backwards.items():
+            container.add_intent(name, lines)
+            container.train()
+        self.assertEqual(self.trained, [])
+
+    def test_the_restart_after_a_refresh_trains_nothing(self):
+        self.boot(SKILLS)
+        self.boot(CHANGED)
+        self.boot(CHANGED)
+        self.assertEqual(self.trained, [])
+
+    def test_an_intent_trained_before_the_last_skill_registered_is_refreshed(self):
+        self.boot(CHANGED, passes=["lights:on"])
+        self.assertEqual(self.trained.count("lights:on"), 2)
+
+    def test_a_skill_that_was_absent_during_a_change_is_seen_when_it_returns(self):
+        self.boot({n: SKILLS[n] for n in ("lights:on", "clock:time")})
+        self.boot(CHANGED)
+        self.assertIn("lights:on", self.trained)
+
+    def test_a_cache_without_the_record_is_refreshed_once(self):
+        self.boot(SKILLS)
+        for file_name in os.listdir(self.cache):
+            if file_name.endswith(".seen"):
+                os.remove(os.path.join(self.cache, file_name))
+        self.boot(SKILLS)
+        self.assertCountEqual(self.trained, SKILLS)
+        self.boot(SKILLS)
+        self.assertEqual(self.trained, [])
+
+    def test_an_intent_removed_during_the_refresh_stays_removed(self):
+        self.boot(SKILLS)
+        container = IntentContainer(self.cache)
+        self.addCleanup(container.shutdown)
+        for name, lines in CHANGED.items():
+            container.add_intent(name, lines)
+        container.train(refresh=False)
+        real = Intent.save
+
+        def remove_then_save(obj, folder):
+            container.remove_intent(obj.name)
+            return real(obj, folder)
+
+        with mock.patch.object(Intent, "save", remove_then_save):
+            container.refresh()
+        self.assertNotIn("lights:on", container.intent_names)
+
+    def test_a_failed_refresh_keeps_the_old_model_and_is_not_repeated(self):
+        self.boot(SKILLS)
+        container = IntentContainer(self.cache)
+        self.addCleanup(container.shutdown)
+        for name, lines in CHANGED.items():
+            container.add_intent(name, lines)
+        container.train(refresh=False)
+        with mock.patch.object(Intent, "save", side_effect=OSError("disk full")):
+            container.refresh()
+        self.assertIn("lights:on", container.intent_names)
+        self.assertFalse(container.needs_refresh)
+
+
+class TestPipelineRefresh(unittest.TestCase):
+    """The pipeline refreshes in the background, once the registrations are quiet."""
+
+    LANG = "en-US"
+
+    def pipeline(self, quiet, **config):
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache, ignore_errors=True)
+        for name, value in (("_REFRESH_QUIET_S", quiet), ("_TRAIN_DEBOUNCE_S", 0.05)):
+            patcher = mock.patch.object(IntentContainer, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        pipeline = PadatiousPipeline(FakeBus(), config={"intent_cache": cache, **config})
+        self.addCleanup(pipeline.shutdown)
+        return pipeline, pipeline.containers[self.LANG]
+
+    def register(self, pipeline, name):
+        skill_id = name.split(":")[0]
+        pipeline.register_intent(Message("padatious:register_intent", {
+            "name": name, "samples": CHANGED[name], "lang": self.LANG, "skill_id": skill_id,
+        }, {"skill_id": skill_id}))
+        self.assertTrue(pipeline.wait_until_trained(timeout=60))
+
+    def wait_for_refresh(self, pipeline, container):
+        worker = pipeline._background_trainer
+        if worker is not None:
+            worker.join(timeout=60)
+        self.assertFalse(container.needs_refresh)
+
+    def test_the_worker_refreshes_after_the_quiet_time(self):
+        for config in ({}, {"instant_train": True}, {"domain_engine": True}):
+            with self.subTest(config):
+                pipeline, container = self.pipeline(0.2, **config)
+                generation = container.compiled_generation
+                for name in CHANGED:
+                    self.register(pipeline, name)
+                self.wait_for_refresh(pipeline, container)
+                self.assertGreater(container.compiled_generation, generation)
+
+    def test_no_refresh_while_registrations_arrive(self):
+        pipeline, container = self.pipeline(3600)
+        with mock.patch.object(IntentContainer, "_refresh") as refresh:
+            for name in CHANGED:
+                self.register(pipeline, name)
+            refresh.assert_not_called()
+        self.assertTrue(container.needs_refresh)
+
+
+if __name__ == "__main__":
+    unittest.main()

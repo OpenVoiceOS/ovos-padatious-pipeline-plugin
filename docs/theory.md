@@ -154,7 +154,13 @@ When an intent is added or loaded, the sorted training lines are hashed with `xx
 
 At startup, `instantiate_from_disk` reads the cache directory and reconstructs all intents whose `.hash`, `.net`, and `.ids` files are present. When `train()` is called, only intents whose training data hash has changed since the last run are actually re-trained.
 
-This means a typical restart after adding one new skill only trains the new skill's intents. All other networks load directly from disk.
+The lines of all other intents are the negative samples of a network, so a change in one intent can make the model of another stale. A network has inputs only for the words of its own intent. Of a negative line it sees which of those words occur, how many other words there are, and the length. Many lines collapse into the same row, and a line that adds no row does not change the network.
+
+The `.intent.seen` file next to each model records a digest of these rows and an id of each registration that they came from. When a registration is not in that list, `refresh()` computes the digest again, and it trains the network again only if the digest differs. The slot networks train only on the intent's own lines, so a refresh keeps them.
+
+The pipeline refreshes in the background, after no registration has arrived for 60 seconds. The old models answer until then. A registration that is in the list but absent does not count as a change, because during a start most skills are not loaded yet. After a skill is uninstalled, the other models therefore keep its lines as negative samples until another registration changes their rows.
+
+This means a restart without a change trains nothing. After one new skill, the restart trains the intents of that skill first, then refreshes the intents that share words with it. All other networks load directly from disk.
 
 ---
 
@@ -165,8 +171,7 @@ This means a typical restart after adding one new skill only trains the new skil
 The choice to give each intent its own tiny network rather than using a single shared model is the central design decision. It means:
 
 - **Training is embarrassingly parallel.** Intents do not interfere with each other during training.
-- **Incremental updates are cheap.** Only changed intents need re-training.
-- **No catastrophic forgetting.** Adding a new intent never touches existing network weights.
+- **Incremental updates are cheap.** Only changed intents, and the intents that share words with them, need re-training.
 - **The vocabulary is minimal.** Each network only allocates features for tokens it has actually seen, so even 200 intents do not collectively produce a huge feature space.
 
 The cost is that each network makes its decision in isolation. There is no global context shared across intents.

@@ -21,7 +21,7 @@ from ovos_utils.log import LOG, log_deprecation
 from ovos_spec_tools import expand as expand_template
 from ovos_spec_tools.expansion import MalformedTemplate
 
-from xxhash import xxh32
+from xxhash import xxh32, xxh64_intdigest
 from ovos_padatious.bracket_expansion import SentenceTreeParser
 from ovos_padatious.version import VERSION_MAJOR
 
@@ -40,6 +40,11 @@ def lines_hash(lines):
     # one update per line, so the digest (and every cache keyed on it) is
     # unchanged, without a Python-level encode and update call per line.
     return xxh32("".join(sorted(lines)).encode()).digest()
+
+
+def registration_id(name: str, hsh: bytes) -> int:
+    """Identify the lines that ``name`` is registered with, given their lines_hash."""
+    return xxh64_intdigest(name.encode() + b'\0' + hsh)
 
 
 @functools.lru_cache(maxsize=1)

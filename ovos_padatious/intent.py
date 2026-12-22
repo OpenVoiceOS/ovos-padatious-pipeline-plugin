@@ -60,12 +60,14 @@ class Intent(Trainable):
             json.dump([i.token for i in self.pos_intents], f)
         for pos_intent in self.pos_intents:
             pos_intent.save(prefix)
+        self.save_seen(join(folder, self.name))
 
     @classmethod
     def from_file(cls, name, folder):
         self = cls(name)
         prefix = join(folder, name)
         self.load_hash(prefix)
+        self.load_seen(prefix)
         self.simple_intent = SimpleIntent.from_file(name, prefix)
         prefix += '.pos'
         with open(prefix, 'r') as f:
@@ -75,10 +77,16 @@ class Intent(Trainable):
         return self
 
     def train(self, train_data):
+        self.simple_intent.train(train_data)
+        if self.pos_intents:  # taken over by reuse()
+            return
         tokens = set([token for sent in train_data.my_sents(self.name)
                       for token in sent if token.startswith('{')])
-        self.pos_intents = [PosIntent(i, self.name) for i in tokens]
-
-        self.simple_intent.train(train_data)
-        for i in self.pos_intents:
+        pos_intents = [PosIntent(i, self.name) for i in tokens]
+        for i in pos_intents:
             i.train(train_data)
+        self.pos_intents = pos_intents
+
+    def reuse(self, live):
+        # the slot networks train only on the lines of this intent
+        self.pos_intents = live.pos_intents

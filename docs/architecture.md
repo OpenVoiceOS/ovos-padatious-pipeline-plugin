@@ -63,6 +63,7 @@ A `threading.Lock` protects regex compilation for thread safety.
 Manage collections of `SimpleIntent` / `Entity` objects respectively. Responsible for:
 
 - Hash-based cache invalidation (only re-train when training data changes).
+- Refreshing the models that a change in *another* intent made stale (see [Theory](theory.md#caching-and-incremental-training)).
 - Loading/saving neural network models to disk.
 - Delegating `calc_intents(query, entities)` across all registered intents.
 
@@ -123,9 +124,11 @@ Maps tokens to fixed indices for the neural network input vector. Backed by a pe
     <intent_name>.intent        # raw training samples
     <intent_name>.intent.net    # serialised FANN network
     <intent_name>.hash          # SHA hash of training data
+    <intent_name>.intent.seen   # which lines of other intents the network was trained against
     {<entity_name>}.entity      # raw entity values
     {<entity_name>}.entity.net  # serialised FANN network
     {<entity_name>}.hash
+    {<entity_name>}.intent.seen
 ```
 
 The hash files allow `instantiate_from_disk()` to skip re-training unchanged intents on startup.
