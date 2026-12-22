@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.3.4a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.4a1) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.3a2...2.3.4a1)
+
+**Merged pull requests:**
+
+- fix: a restart reuses the padaos patterns that OCP and persona used to discard [\#203](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/203) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [2.3.3a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.3a2) (2026-12-05)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.3a1...2.3.3a2)
@@ -174,10 +182,6 @@
 ## [2.1.0a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.1.0a2) (2026-09-06)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.1.0a1...2.1.0a2)
-
-**Merged pull requests:**
-
-- perf: bound Padatious inference and reuse match results [\#93](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/93) ([goldyfruit](https://github.com/goldyfruit))
 
 ## [2.1.0a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.1.0a1) (2026-09-06)
 

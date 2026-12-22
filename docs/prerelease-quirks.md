@@ -4,12 +4,13 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
-## Unreleased — the trained-model cache is atomic, bounded and versioned
+## Unreleased — the trained-model cache is atomic and bounded
 
-- A cached model is reused only when it was trained by the same
-  `ovos-padatious` version. Before, the major and minor version were
-  compared. The first start after any upgrade trains every intent again, in
-  the background.
+- An upgrade of the package no longer trains the intents again by itself. The
+  hash of a model used to contain the major and minor version; it contains
+  `training_manager.TRAINING_FORMAT`, which changes only when the training
+  does. A cache written by 2.3.x stays valid. A cache of an older minor
+  version trains once.
 - A model is saved to a staging directory and its hash is moved in last. A
   process killed during a save no longer leaves a hash that names a
   half-written or older network. Two pipelines that share one cache
@@ -41,6 +42,17 @@ This page tracks user-visible behavior changes since the last stable release,
   the set. The first check of a process that meets a non-ASCII line builds
   the set of every combining mark once, 0.2 to 0.3 s, as it did for the
   regex class it replaced; the timings above exclude it.
+
+## After 2.3.3a2 — containers sharing a padaos pattern cache keep each other's lines
+
+padatious' own pipeline, ovos-ocp-pipeline-plugin and ovos-persona each make
+an `IntentContainer` on the same `intent_cache/<lang>/` folder, so their padaos
+containers share `padaos-patterns.json`. Each used to write only the lines it
+compiled, so whichever saved last threw the others' lines away (in one OVOS
+the main container's 22,477 lines were replaced by OCP's 2), and the next
+start rewrote them all. A save keeps the lines already in the file and
+adds its own. A line no container uses any more stays in the file until
+`PATTERN_RULES_VERSION` changes; template lines are small.
 
 ## 2.0.13a3 — re-registration cache invalidation and bounded compile retries
 

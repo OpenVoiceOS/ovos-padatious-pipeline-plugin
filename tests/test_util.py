@@ -74,7 +74,6 @@ def test_a_network_trained_on_split_marks_is_retrained():
     # its key and its cached network
     import os
     import tempfile
-    import ovos_padatious
     from ovos_padatious.intent import Intent
     from ovos_padatious.training_manager import TrainingManager
     from ovos_padatious.util import has_combining_marks
@@ -82,12 +81,11 @@ def test_a_network_trained_on_split_marks_is_retrained():
     assert not has_combining_marks(['what time is it', 'quelle heure est-il'])
     # U+101FD (PHAISTOS DISC SIGN COMBINING OBLIQUE STROKE) is a mark outside the BMP
     assert has_combining_marks(['a\U000101FDb'])
-    # the salt is the whole installed version (training_manager.CACHE_VERSION)
-    min_ver = ovos_padatious.__version__
     with tempfile.TemporaryDirectory() as cache:
         manager = TrainingManager(Intent, cache)
         manager.add("hi", ["मौसम कैसा है"])
         manager.add("en", ["what time is it"])
         keys = {o.name: o.hash for o in manager.objects_to_train}
-    assert keys["en"] == lines_hash([min_ver, "format2", "what time is it"])
-    assert keys["hi"] == lines_hash([min_ver, "format2", "marks", "मौसम कैसा है"])
+    # the keys that releases 2.3.x wrote: their caches must stay valid
+    assert keys["en"] == lines_hash(["2.3", "format2", "what time is it"])
+    assert keys["hi"] == lines_hash(["2.3", "format2", "marks", "मौसम कैसा है"])

@@ -13,6 +13,8 @@
 # limitations under the License.
 """The trained-model cache: atomic entries, reuse on restart, a size limit, an off switch."""
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import List
@@ -76,7 +78,32 @@ def test_changed_lines_retrain_only_that_intent(tmp_path: Path) -> None:
     assert trained == ["skill:weather"]
 
 
-def test_another_padatious_version_retrains(tmp_path: Path) -> None:
+_START_AS_VERSION_99 = """
+import runpy, sys, types
+version = types.ModuleType("ovos_padatious.version")
+version.VERSION_MAJOR, version.__version__ = 99, "99.0.0a1"
+sys.modules["ovos_padatious.version"] = version
+import ovos_padatious
+from ovos_padatious.intent import Intent
+assert ovos_padatious.__version__ == "99.0.0a1"
+trained = []
+Intent.train = lambda self, data: trained.append(self.name)
+store = runpy.run_path(sys.argv[1])
+store["_trained"](sys.argv[2])
+print("trained", trained)
+"""
+
+
+def test_a_new_package_version_alone_retrains_nothing(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    # a new process: the version is read when the package is imported
+    result = subprocess.run([sys.executable, "-c", _START_AS_VERSION_99, __file__, str(tmp_path)],
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "trained []"
+
+
+def test_another_training_format_retrains(tmp_path: Path) -> None:
     _trained(tmp_path)
     trained = []
     real = Intent.train
@@ -85,7 +112,7 @@ def test_another_padatious_version_retrains(tmp_path: Path) -> None:
         trained.append(self.name)
         return real(self, data)
 
-    with patch.object(training_manager, "CACHE_VERSION", "99.0.0a1"), \
+    with patch.object(training_manager, "TRAINING_FORMAT", "other"), \
             patch.object(Intent, "train", record):
         _trained(tmp_path)
     assert sorted(trained) == ["skill:alarm", "skill:time", "skill:weather"]

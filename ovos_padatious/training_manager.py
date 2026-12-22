@@ -17,15 +17,17 @@ from typing import List, Type, Union
 
 from ovos_utils.log import LOG
 
-from ovos_padatious.version import __version__
 from ovos_padatious.cache_store import commit_entry, staging_directory, touch_entry
 from ovos_padatious.trainable import Trainable
 from ovos_padatious.train_data import TrainData
 from ovos_padatious.util import has_combining_marks, lines_hash
 
 
-#: What the hash of every cached network is salted with: the installed version.
-CACHE_VERSION = __version__
+#: Part of the hash of every cached model: another value retrains them all.
+#: Raise it by hand, only when the training or the saved files change so that a
+#: cached model is no longer good. The package version is not part of the hash.
+#: "2.3" is what releases 2.3.x put there, so their caches stay valid.
+TRAINING_FORMAT = "2.3"
 
 
 def _train_and_save(obj: Trainable, cache: str, data: TrainData, print_updates: bool) -> None:
@@ -123,11 +125,8 @@ class TrainingManager:
             old_hsh = None
             # cache format 2: entities persist their value set in a .samples
             # sidecar for the exact-match path; salting the hash retrains
-            # pre-sidecar caches once so the sidecar exists everywhere.
-            # The whole version: training code changes in alphas and patch
-            # releases too, and a network trained by other code must not load
-            # as unchanged.
-            salt = [CACHE_VERSION, "format2"]
+            # pre-sidecar caches once so the sidecar exists everywhere
+            salt = [TRAINING_FORMAT, "format2"]
             if has_combining_marks(lines):
                 # tokenize() keeps a combining mark inside its word since
                 # #178; a network trained on the old split tokens must not

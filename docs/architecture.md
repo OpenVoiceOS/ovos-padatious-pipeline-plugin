@@ -134,10 +134,11 @@ Maps tokens to fixed indices for the neural network input vector. Backed by a pe
 ```
 
 `TrainingManager.add` loads a cached model instead of training it when the
-hash matches. The hash covers the intent's training lines, the installed
-`ovos-padatious` version (`training_manager.CACHE_VERSION`) and the cache
-format, so an upgrade of the plugin trains every intent once. The language is
-the directory.
+hash matches. The hash covers the intent's training lines and
+`training_manager.TRAINING_FORMAT`. That constant is raised by hand when the
+training or the saved files change, and then every intent trains once. The
+package version is not part of the hash, so an upgrade alone trains nothing.
+The language is the directory.
 
 A trained model is saved into a `.staging-*` directory first and moved in by
 `cache_store.commit_entry`: the old hash is deleted, the network files are
