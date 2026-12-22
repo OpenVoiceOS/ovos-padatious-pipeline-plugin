@@ -4,7 +4,7 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
-## 2.3.2a2 — containers sharing a padaos pattern cache keep each other's lines
+## After 2.3.3a2 — containers sharing a padaos pattern cache keep each other's lines
 
 padatious' own pipeline, ovos-ocp-pipeline-plugin and ovos-persona each make
 an `IntentContainer` on the same `intent_cache/<lang>/` folder, so their padaos
