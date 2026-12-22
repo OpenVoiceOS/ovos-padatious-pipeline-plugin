@@ -8,9 +8,10 @@ This page tracks user-visible behavior changes since the last stable release,
 
 Two processes or threads that save `padaos-patterns.json` at the same moment
 keep each other's lines. A save holds an exclusive lock on
-`padaos-patterns.json.lock`, an empty file next to the cache. Before, a save
-could overwrite the lines of a save that ran at the same time, and the next
-start rewrote them.
+`padaos-patterns.json.lock`, an empty file next to the cache.
+
+Before, a save could overwrite the lines of a save that ran at the same time,
+and the next start rewrote them.
 
 On a system without `flock` (Windows) the lock covers only the threads of one
 process. A cache that cannot be locked is still saved.
