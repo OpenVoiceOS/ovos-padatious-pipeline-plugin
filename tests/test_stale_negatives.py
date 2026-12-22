@@ -212,7 +212,7 @@ class TestStaleNegatives(unittest.TestCase):
             manager.add("a:x", ["turn on the music"])
         model = next(o for o in manager.objects if o.name == "b:y")
         self.assertIn(manager.registered["a:x"], model.seen)
-        self.assertEqual(model.negatives, Negatives(manager.train_data).digest("b:y"))
+        self.assertEqual(model.rows, model.digest_rows(Negatives(manager.train_data), manager.train_data))
 
 
 class TestPipelineRefresh(unittest.TestCase):

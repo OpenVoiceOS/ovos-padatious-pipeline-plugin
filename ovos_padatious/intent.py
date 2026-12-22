@@ -29,6 +29,8 @@ class Intent(Trainable):
         super(Intent, self).__init__(*args, **kwargs)
         self.simple_intent = SimpleIntent(self.name)
         self.pos_intents = []
+        #: network -> the trained one to keep, see reuse()
+        self.kept = {}
 
     def match(self, sent, entities=None):
         possible_matches = [MatchData(self.name, sent)]
@@ -77,16 +79,32 @@ class Intent(Trainable):
         return self
 
     def train(self, train_data):
-        self.simple_intent.train(train_data)
-        if self.pos_intents:  # taken over by reuse()
-            return
+        if '' not in self.kept:
+            self.simple_intent.train(train_data)
+        self.pos_intents = self.untrained_slots(train_data)
+        for pos_intent in self.pos_intents:
+            for i, edge in enumerate(pos_intent.edges):
+                if edge.key in self.kept:
+                    pos_intent.edges[i] = self.kept[edge.key]
+                else:
+                    edge.train(train_data)
+
+    def untrained_slots(self, train_data):
         tokens = set([token for sent in train_data.my_sents(self.name)
                       for token in sent if token.startswith('{')])
-        pos_intents = [PosIntent(i, self.name) for i in tokens]
-        for i in pos_intents:
-            i.train(train_data)
-        self.pos_intents = pos_intents
+        return [PosIntent(i, self.name) for i in tokens]
+
+    def digest_rows(self, negatives, data):
+        rows = super().digest_rows(negatives, data)
+        for pos_intent in self.untrained_slots(data):
+            for edge in pos_intent.edges:
+                edge.learn_words(data)
+                rows[edge.key] = negatives.slot_digest(self.name, edge.ids.ids, edge.dir)
+        return rows
 
     def reuse(self, live):
-        # the slot networks train only on the lines of this intent
-        self.pos_intents = live.pos_intents
+        networks = {edge.key: edge for pos_intent in live.pos_intents for edge in pos_intent.edges}
+        networks[''] = live.simple_intent
+        self.kept = {key: networks[key] for key, digest in self.rows.items()
+                     if key in networks and live.rows.get(key) == digest}
+        self.simple_intent = self.kept.get('', self.simple_intent)

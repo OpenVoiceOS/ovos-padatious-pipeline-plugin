@@ -11,10 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import json
 import os
-import struct
 from abc import ABCMeta, abstractmethod
-from typing import FrozenSet
+from typing import Dict, FrozenSet
 
 
 class Trainable:
@@ -23,8 +23,8 @@ class Trainable:
     def __init__(self, name, hsh=b''):
         self.name = name
         self.hash = hsh
-        #: which negative rows the networks were trained on (Negatives.digest)
-        self.negatives = b''
+        #: network -> digest of the negative rows that it was trained on
+        self.rows: Dict[str, str] = {}
         #: ids of the registrations those rows come from (registration_id)
         self.seen: FrozenSet[int] = frozenset()
 
@@ -41,17 +41,20 @@ class Trainable:
     def load_seen(self, prefix):
         """Read what save_seen wrote; without the file nothing counts as seen."""
         if os.path.isfile(prefix + '.intent.seen'):
-            with open(prefix + '.intent.seen', 'rb') as f:
-                data = f.read()
-            self.negatives = data[:8]
-            self.seen = frozenset(struct.unpack(f'<{len(data) // 8 - 1}Q', data[8:]))
+            with open(prefix + '.intent.seen') as f:
+                record = json.load(f)
+            self.rows, self.seen = record['rows'], frozenset(record['seen'])
 
     def save_seen(self, prefix):
-        with open(prefix + '.intent.seen', 'wb') as f:
-            f.write(self.negatives.ljust(8, b'\0') + struct.pack(f'<{len(self.seen)}Q', *sorted(self.seen)))
+        with open(prefix + '.intent.seen', 'w') as f:
+            json.dump({'rows': self.rows, 'seen': sorted(self.seen)}, f)
+
+    def digest_rows(self, negatives, data):
+        """The value of ``rows`` for networks trained on ``data``, indexed by ``negatives``."""
+        return {'': negatives.digest(self.name)}
 
     def reuse(self, live):
-        """Take from ``live``, trained on the same lines, what other objects do not affect."""
+        """Take over the networks of ``live``, trained on the same lines, whose rows are the same."""
 
     @abstractmethod
     def train(self, data):

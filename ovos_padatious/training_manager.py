@@ -224,7 +224,7 @@ class TrainingManager:
 
     def refresh(self, stop: Callable[[], bool]) -> int:
         """
-        Trains again each live object whose negative rows changed.
+        Trains again each network of the live objects whose negative rows changed.
 
         Every network trains against the lines of all other objects, so a new
         or changed registration can make the others stale. The old model
@@ -253,8 +253,8 @@ class TrainingManager:
             if stop():
                 break
             try:
-                digest = negatives.digest(live.name)
-                if digest == live.negatives:
+                rows = live.digest_rows(negatives, data)
+                if rows == live.rows:
                     live.seen |= ids
                     with staging_directory(self.cache) as staging:
                         live.save_seen(join(staging, live.name))
@@ -262,7 +262,7 @@ class TrainingManager:
                         replace(join(staging, record), join(self.cache, record))
                     continue
                 obj = self.cls(name=live.name, hsh=live.hash)
-                obj.negatives, obj.seen = digest, ids
+                obj.rows, obj.seen = rows, ids
                 obj.reuse(live)
                 _train_and_save(obj, self.cache, data, False)
                 obj = self.cls.from_file(name=live.name, folder=self.cache)
@@ -315,7 +315,7 @@ class TrainingManager:
         # any given intent/entity, never a gap where it briefly vanishes.
         for obj in objs:
             try:
-                obj.negatives, obj.seen = negatives.digest(obj.name), registered
+                obj.rows, obj.seen = obj.digest_rows(negatives, train_data), registered
                 train(obj)
                 new_obj = self.cls.from_file(name=obj.name, folder=self.cache)
                 self.objects = [i for i in self.objects if i.name != obj.name]
