@@ -43,7 +43,7 @@ from ovos_padatious.match_data import MatchData as PadatiousIntent
 from ovos_padatious.util import expand_or_skip
 from ovos_plugin_manager.templates.pipeline import ConfidenceMatcherPipeline, IntentHandlerMatch
 from ovos_spec_tools import closest_lang, expand as expand_template, standardize_lang
-from ovos_spec_tools import SpecMessage
+from ovos_spec_tools import DEFAULT_SESSION_ID, SpecMessage
 from ovos_spec_tools import gate_satisfied, context_slot_candidates
 from ovos_spec_tools import (REGISTERED_TYPES, MalformedTypedSlots,
                              declared_slot_types,
@@ -479,8 +479,9 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         # retains the register Message of every registered intent (full
         # name -> Message), used to answer §8 introspection queries.
         # _disabled_intents holds the runtime gate as a set of
-        # (session_id, full_intent_name) pairs; calc_intent folds in only
-        # the pairs matching the requesting message's session.
+        # (session_id, full_intent_name) pairs; calc_intent folds in the
+        # pairs of the default session, which every session inherits
+        # (§11.2), and those of the requesting message's session.
         self._intent_definitions = {}
         self._disabled_intents = set()
 
@@ -1540,9 +1541,10 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
 
         Disable is session-scoped (§11.3): it never touches the shared
         padatious container, only records ``(session_id, full_name)`` so
-        ``calc_intent`` excludes the intent from match candidacy for that
-        session only. The registration itself is untouched, so other
-        sessions keep matching it.
+        ``calc_intent`` excludes the intent from match candidacy. A disable
+        under the default session is device-wide, because every session
+        inherits the default registration (§11.2). A disable under a named
+        session acts on that session only.
         """
         session_id = SessionManager.get(message).session_id
         for full in self._spec_target_intent_names(message):
@@ -1593,10 +1595,11 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         # OVOS-INTENT-4 §8.5/§11.3: disable is session-scoped and must stop
         # matching THE INSTANT it is disabled, without touching the shared
         # padatious container - disable/enable are pure runtime gates keyed
-        # by (session_id, full_name), not compile products. Only the pairs
-        # matching this message's session are folded into the blacklist.
+        # by (session_id, full_name), not compile products. The pairs of the
+        # default session reach every session, which inherits its
+        # registrations (§11.2); a named session's pairs stay its own.
         disabled_here = frozenset(full for (sid, full) in self._disabled_intents
-                                   if sid == sess.session_id)
+                                   if sid in (DEFAULT_SESSION_ID, sess.session_id))
         blacklisted_intents = frozenset(sess.blacklisted_intents or []) | disabled_here
         blacklisted_skills = frozenset(sess.blacklisted_skills or [])
 

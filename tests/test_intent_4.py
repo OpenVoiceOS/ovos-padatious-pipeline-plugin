@@ -22,7 +22,6 @@ verify the spec payloads land in the same internal container.
 """
 from unittest import TestCase, mock
 
-import pytest
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import Session
 from ovos_spec_tools import SpecMessage
@@ -237,8 +236,6 @@ class TestIntent4Registration(TestCase):
         msg = Message("recognizer_loop:utterance", {}, context)
         return pipeline.calc_intent(["play music"], "en-US", msg) is not None
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="ovos-padatious-pipeline-plugin#219")
     def test_disable_on_default_session_is_device_wide(self):
         """OVOS-INTENT-4 §8.5: every session inherits the default
         registration, so a disable under the default session reaches them."""
@@ -253,8 +250,6 @@ class TestIntent4Registration(TestCase):
         self.assertTrue(self._matches(pipeline, {}))
         self.assertTrue(self._matches(pipeline, session_ctx("sat-1")))
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="ovos-padatious-pipeline-plugin#219")
     def test_enable_on_named_session_keeps_the_default_disable(self):
         """OVOS-INTENT-4 §8.5: enable re-arms what a disable on the same
         session suppressed, not what the default session suppressed."""

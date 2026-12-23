@@ -129,7 +129,9 @@ in that window is the following:
   (`detach_intent`/`detach_skill`, OVOS-INTENT-4 §8.5 enable/disable) is
   reflected immediately - a removed intent is dropped from the served
   state right away, and a disabled intent is filtered at match time by
-  name - never waiting on a recompile to forget it.
+  name - never waiting on a recompile to forget it. A disable under the
+  `default` session reaches every session. A disable under a named session
+  reaches that session only.
 - An **addition or a replacement** (a new intent/entity, or re-registering
   an existing name with different samples) only becomes matchable once the
   background pass actually compiles it. A replacement's OLD compiled
