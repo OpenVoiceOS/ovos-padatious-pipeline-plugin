@@ -161,7 +161,17 @@ class EntityEdge:
                         pollute(sent, i, 1.0)
 
         add_sents(train_data.my_sents(self.intent_name), lambda x: float(x == self.token))
-        add_sents(train_data.other_sents(self.intent_name), lambda x: 0.0)
+        # resolve_conflicts() drops a repeated row; here nearly all repeat, and vectorize() is slow
+        rows = set()
+        for sent in train_data.other_sents(self.intent_name):
+            end = self.get_end(sent)
+            known = [(j, self.ids.adj_token(token)) for j, token in enumerate(sent) if token in self.ids]
+            for i in range(len(sent)):
+                row = (end - i, *((j - i, word) for j, word in known if (j - i) * self.dir > 0))
+                if row not in rows:
+                    rows.add(row)
+                    inputs.append(self.vectorize(sent, i))
+                    outputs.append([0.0])
         inputs, outputs = resolve_conflicts(inputs, outputs)
 
         data = fann.training_data()
