@@ -87,6 +87,8 @@ The plugin subscribes to and emits the following events on the OVOS messagebus.
 | `intent.service.padatious.manifest.get` | `handle_padatious_manifest` | Return a list of all registered intent names. |
 | `intent.service.padatious.entities.manifest.get` | `handle_entity_manifest` | Return a list of all registered entity definitions. |
 | `mycroft.skills.train` | `train` | Trigger training of all pending intents (asynchronous - see below). |
+| `ovos.intent.disable` | `handle_disable_intent_spec` | Stop an intent from matching and keep its registration (see below). |
+| `ovos.intent.enable` | `handle_enable_intent_spec` | Make a disabled intent match again. |
 
 ### Emitted (outgoing)
 
@@ -96,6 +98,27 @@ The plugin subscribes to and emits the following events on the OVOS messagebus.
 | `intent.service.padatious.reply` | In response to `intent.service.padatious.get`. |
 | `intent.service.padatious.manifest` | In response to `intent.service.padatious.manifest.get`. |
 | `intent.service.padatious.entities.manifest` | In response to `intent.service.padatious.entities.manifest.get`. |
+
+### Disable and enable an intent
+
+The data of `ovos.intent.disable` and `ovos.intent.enable` needs `skill_id` (the
+skill that owns the intent) and `intent_name` (without the `skill_id:` prefix).
+The session in the context sets the scope. The `default` session is the local
+device. A named session belongs to one client, for example a satellite.
+
+| Context of the disable | The intent stops matching |
+|---|---|
+| no session, or `{"session": {"session_id": "default"}}` | in every session, satellites included |
+| `{"session": {"session_id": "kitchen"}}` | in the session `kitchen` only |
+
+An enable cancels only a disable that was sent under the same session. A second
+registration keeps the intent disabled. A detach or a deregistration clears the
+disabled state in all sessions. A disable for an intent that is not registered
+has no effect. The plugin ignores `lang` and sends no reply.
+
+This scope is the scope in the plugin. A skill of `ovos-workshop` also listens
+for a disable and then removes its own intent, which stops the intent in every
+session.
 
 ## Training Is Asynchronous
 
@@ -129,9 +152,7 @@ in that window is the following:
   (`detach_intent`/`detach_skill`, OVOS-INTENT-4 §8.5 enable/disable) is
   reflected immediately - a removed intent is dropped from the served
   state right away, and a disabled intent is filtered at match time by
-  name - never waiting on a recompile to forget it. A disable under the
-  `default` session reaches every session. A disable under a named session
-  reaches that session only.
+  name - never waiting on a recompile to forget it.
 - An **addition or a replacement** (a new intent/entity, or re-registering
   an existing name with different samples) only becomes matchable once the
   background pass actually compiles it. A replacement's OLD compiled
