@@ -167,7 +167,7 @@ helper for tests and tooling; production skills should rely on
 
 The pipeline maintains a separate `IntentContainer` per language. Languages are taken from the OVOS `lang` and `secondary_langs` core configuration keys.
 
-When matching, the pipeline finds the closest registered language using `langcodes` distance scoring (distance < 10 is accepted).
+When matching, the pipeline finds the closest registered language with `ovos_spec_tools.closest_lang` (a distance of 10 or less is accepted).
 
 ```json
 {
