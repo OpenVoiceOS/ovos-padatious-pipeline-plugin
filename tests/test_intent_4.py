@@ -22,6 +22,7 @@ verify the spec payloads land in the same internal container.
 """
 from unittest import TestCase, mock
 
+import pytest
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import Session
 from ovos_spec_tools import SpecMessage
@@ -272,6 +273,55 @@ class TestIntent4Registration(TestCase):
             self._toggle_msg(SpecMessage.INTENT_ENABLE, {"skill_id": "music.skill"}))
         self.assertFalse(self._matches(pipeline, session_ctx("sat-1")))
         self.assertTrue(self._matches(pipeline, {}))
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError,
+                       reason="ovos-padatious-pipeline-plugin#219")
+    def test_disable_after_deregister_is_a_noop(self):
+        """OVOS-INTENT-4 §8.5: a disable of an intent that is not registered
+        changes nothing, so a later registration starts enabled."""
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_deregister_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DEREGISTER, context))
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError,
+                       reason="ovos-padatious-pipeline-plugin#219")
+    def test_legacy_detach_intent_resets_the_disable(self):
+        """OVOS-INTENT-4 §8.1: a deregistration resets the state. The legacy
+        topics deregister too."""
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        pipeline.handle_detach_intent(Message(
+            "detach_intent", {"intent_name": "music.skill:play_music"}, context))
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError,
+                       reason="ovos-padatious-pipeline-plugin#219")
+    def test_legacy_detach_skill_resets_the_disable(self):
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        pipeline.handle_detach_skill(Message(
+            "detach_skill", {"skill_id": "music.skill"}, context))
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError,
+                       reason="ovos-padatious-pipeline-plugin#219")
+    def test_disable_accepts_the_legacy_intent_suffix(self):
+        """Registration folds ``play_music.intent`` onto ``play_music``, so a
+        disable with either name reaches the intent."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(Message(
+            SpecMessage.INTENT_DISABLE,
+            {"skill_id": "music.skill", "intent_name": "play_music.intent"},
+            {"skill_id": "music.skill"}))
+        self.assertFalse(self._matches(pipeline, {}))
 
     def test_disable_noop_for_unregistered_and_idempotent(self):
         """Disabling a never-registered name is a no-op (nothing is added
