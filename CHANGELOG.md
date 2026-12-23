@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.3.8a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.8a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.7a1...2.3.8a1)
+
+**Merged pull requests:**
+
+- fix: a closed pipeline stops answering train requests [\#216](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/216) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+- fix: concurrent saves of a padaos pattern cache keep every line [\#205](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/205) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [2.3.7a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.7a1) (2026-12-23)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.6a2...2.3.7a1)
@@ -348,10 +357,6 @@
 ## [2.0.5a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.5a1) (2026-08-14)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.4a2...2.0.5a1)
-
-**Merged pull requests:**
-
-- fix: bound entity net training and score listed values exactly [\#103](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/103) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [2.0.4a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.4a2) (2026-08-14)
 
