@@ -5,6 +5,7 @@ of the registrations."""
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -50,16 +51,20 @@ ALERTS = {
     ],
 }
 
+
 class TestStaleNegatives(unittest.TestCase):
     def setUp(self):
         self.cache = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.cache, ignore_errors=True)
         self.trained = []
+        # the pipelines of other test modules can still train in their own threads
+        here = threading.get_ident()
         for cls in (Intent, Entity):
             real = cls.train
 
             def counting(obj, data, real=real):
-                self.trained.append(obj.name)
+                if threading.get_ident() == here:
+                    self.trained.append(obj.name)
                 return real(obj, data)
 
             patcher = mock.patch.object(cls, "train", counting)
@@ -129,8 +134,10 @@ class TestStaleNegatives(unittest.TestCase):
         with mock.patch.object(SimpleIntent, "train", autospec=True, side_effect=SimpleIntent.train) as intents, \
                 mock.patch.object(EntityEdge, "train", autospec=True, side_effect=EntityEdge.train) as slots:
             self.boot({"a:x": ["put {song} on now"], "b:y": ["on it put now"]})
-        self.assertEqual([call.args[0].name for call in intents.call_args_list], ["b:y"])
-        self.assertEqual({(call.args[0].intent_name, call.args[0].key) for call in slots.call_args_list},
+        ours = {"a:x", "b:y"}  # not the ones of a pipeline that another test module left training
+        self.assertEqual([net.args[0].name for net in intents.call_args_list if net.args[0].name in ours], ["b:y"])
+        self.assertEqual({(edge.args[0].intent_name, edge.args[0].key) for edge in slots.call_args_list
+                          if edge.args[0].intent_name in ours},
                          {("a:x", "{song}.l"), ("a:x", "{song}.r")})
 
     def test_a_replaced_line_is_enough(self):
