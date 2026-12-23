@@ -74,7 +74,7 @@ def test_changed_lines_retrain_only_that_intent(tmp_path: Path) -> None:
         container.add_intent("skill:weather", WEATHER + ["is it sunny"])
         container.add_intent("skill:time", TIME)
         container.add_intent("skill:alarm", ALARM)
-        container.train()
+        container.train(refresh=False)
     assert trained == ["skill:weather"]
 
 

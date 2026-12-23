@@ -662,6 +662,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
 
         if self.config.get("instant_train", False):
             self._train_sync()
+            if any(engine.needs_refresh for engine in self.containers.values()):
+                self._spawn_background_trainer()
             return
 
         self._spawn_background_trainer()
@@ -784,6 +786,17 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
                     return
             pending = [lang for lang, engine in self.containers.items()
                       if engine.needs_compile and lang not in self._compile_giveup]
+            stale = [engine for engine in self.containers.values()
+                     if engine.needs_refresh and not engine.needs_compile]
+            if stale and not pending:
+                due = [engine for engine in stale if not engine.refresh_delay]
+                if not due:
+                    time.sleep(IntentContainer._REFRESH_POLL_S)
+                    continue
+                for engine in due:
+                    # a new registration does not wait for the whole refresh
+                    engine.refresh(stop=self._compile_is_due)
+                continue
             if not pending:
                 # Retiring the worker has to be atomic against
                 # _spawn_background_trainer, which is now the only thing
@@ -807,6 +820,10 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             for lang in due:
                 self.containers[lang]._wait_for_quiet()
             self._train_sync(only_langs=set(due))
+
+    def _compile_is_due(self) -> bool:
+        return any(engine.needs_compile and lang not in self._compile_giveup
+                   for lang, engine in self.containers.items())
 
     def _train_sync(self, only_langs: Optional[set] = None) -> None:
         """Run a blocking training pass unless shutdown has started.
@@ -860,7 +877,7 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             for lang in target_langs:
                 try:
                     #LOG.debug(f"Training padatious for lang '{lang}'")
-                    self.containers[lang].train()
+                    self.containers[lang].train(refresh=False)
                     # prefilters only speed queries up: built here, in the
                     # background, never on a query's thread
                     self._warm_prefilters(lang)

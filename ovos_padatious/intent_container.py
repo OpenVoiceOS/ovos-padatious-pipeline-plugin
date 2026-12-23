@@ -17,7 +17,7 @@ import os
 import threading
 import time
 from functools import wraps
-from typing import List, Dict, Any, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ovos_config.meta import get_xdg_base
 from ovos_spec_tools import split_unspaced
@@ -153,6 +153,41 @@ class IntentContainer:
         """
         return self.must_train or (self.padaos is not None and self.padaos.must_compile)
 
+    @property
+    def needs_refresh(self) -> bool:
+        """True if a model was trained without lines that are registered (see refresh)"""
+        return not self._shutdown.is_set() and (self.intents.needs_refresh or self.entities.needs_refresh)
+
+    @property
+    def refresh_delay(self) -> float:
+        """Seconds until the registrations have been quiet for ``_REFRESH_QUIET_S``"""
+        return max(0.0, self._last_dirty_at + self._REFRESH_QUIET_S - time.monotonic())
+
+    def refresh(self, stop: Callable[[], bool] = lambda: False) -> None:
+        """Train again the models that the lines of other intents made stale.
+
+        Args:
+            stop: Checked before each model; the pass ends early when it returns True.
+        """
+        with self._train_lock:
+            self._refresh(stop)
+
+    def _refresh(self, stop: Callable[[], bool]) -> None:
+        def stopped() -> bool:
+            return self._shutdown.is_set() or stop()
+
+        try:
+            trained = self.intents.refresh(stopped) + self.entities.refresh(stopped)
+        except OSError as e:
+            LOG.error(f"the padatious intent cache cannot be written, models that other "
+                      f"intents made stale are not trained again: {e}")
+            self.intents.skip_refresh()
+            self.entities.skip_refresh()
+            trained = 1  # models before the failure may have been replaced
+        if trained:
+            self.entities.calc_ent_dict()
+            self.compiled_generation += 1
+
     def _set_must_train(self, value: bool) -> None:
         """
         Sets the dirty flag, bumping ``_train_generation`` whenever it is
@@ -278,6 +313,9 @@ class IntentContainer:
             blacklisted_words (List[str]): The intent never matches an utterance containing one of these.
             required_keywords (List[str]): When given, the intent matches only an utterance containing one of these.
         """
+        # at each registration, also one that changes nothing: _wait_for_quiet
+        # and the refresh wait for the last of them
+        self._last_dirty_at = time.monotonic()
         self.blacklisted_words[name] = blacklisted_words or []
         self.required_keywords[name] = required_keywords or []
         changed = self.intents.add(name, lines, reload_cache, must_train)
@@ -290,13 +328,6 @@ class IntentContainer:
         # pending training need this call knows nothing about.
         if changed:
             self._set_must_train(True)
-        elif self.padaos is not None:
-            # padaos.add_intent above always marks padaos dirty regardless
-            # of the cache hit (it has no hash-aware skip of its own), so
-            # the debounce window (_wait_for_quiet) still needs to see this
-            # as activity, or a burst of pure no-op replays never settles
-            # and padaos.must_compile is left stuck until a live query.
-            self._last_dirty_at = time.monotonic()
 
     @_save_args
     def add_entity(self, name: str, lines: List[str], reload_cache: bool = False, must_train: bool = True) -> None:
@@ -314,6 +345,7 @@ class IntentContainer:
             must_train (bool): Whether the model needs training after adding the entity.
         """
         Entity.verify_name(name)
+        self._last_dirty_at = time.monotonic()  # see add_intent
         changed = self.entities.add(
             Entity.wrap_name(name),
             lines,
@@ -324,8 +356,6 @@ class IntentContainer:
         # see add_intent: never dirty (and never clear) on a no-op replay
         if changed:
             self._set_must_train(True)
-        elif self.padaos is not None:
-            self._last_dirty_at = time.monotonic()
 
     @_save_args
     def load_entity(self, name: str, file_name: str, reload_cache: bool = False, must_train: bool = True) -> None:
@@ -393,7 +423,7 @@ class IntentContainer:
             self.padaos.remove_entity(name)
 
     def train(self, debug: bool = True, force: bool = False, single_thread: Optional[bool] = None,
-              timeout: Optional[float] = None) -> bool:
+              timeout: Optional[float] = None, refresh: bool = True) -> bool:
         """
         Trains all the loaded intents that need to be updated
         If a cache file exists with the same hash as the intent file,
@@ -404,6 +434,8 @@ class IntentContainer:
             force (bool): Whether to force training if already finished
             single_thread (bool): DEPRECATED
             timeout (float): DEPRECATED
+            refresh (bool): Also train the unchanged intents that other intents made stale.
+                False while registrations still arrive: each pass would train them again.
         Returns:
             bool: True if training succeeded
         """
@@ -416,13 +448,15 @@ class IntentContainer:
         # was an unchanged cache hit and never dirtied ``must_train`` - a
         # fresh container whose cache is 100% up to date still needs its
         # lookup structures populated once before it can answer anything.
-        if not self.needs_compile and not force and self._ever_trained:
+        if not self.needs_compile and not (refresh and self.needs_refresh) \
+                and not force and self._ever_trained:
             return True
 
         with self._train_lock:
             # re-check under the lock: another thread (the background
             # worker, or a concurrent forced caller) may have just trained
-            if not self.needs_compile and not force and self._ever_trained:
+            if not self.needs_compile and not (refresh and self.needs_refresh) \
+                    and not force and self._ever_trained:
                 return True
 
             # snapshot the generation before doing any work; if a
@@ -440,6 +474,9 @@ class IntentContainer:
                 self.entities.train(debug=debug)
 
                 self.entities.calc_ent_dict()
+
+                if refresh:
+                    self._refresh(lambda: False)
 
                 if self._train_generation == start_gen:
                     self.must_train = False
@@ -501,6 +538,12 @@ class IntentContainer:
     _TRAIN_DEBOUNCE_S = 2.0
     _TRAIN_MAX_DEFER_S = 60.0
 
+    # Refreshing stale models is worth it only once, after the last skill has
+    # registered. The old models answer in the meantime.
+    _REFRESH_QUIET_S = 60.0
+    # how fast the pipeline's worker, while it waits for the refresh, notices a new registration
+    _REFRESH_POLL_S = 0.25
+
     # How long a query may wait for the very first compile to publish:
     # the debounce window plus slack for the pass itself. A registration
     # storm that never settles re-arms _wait_for_quiet indefinitely, so
@@ -543,7 +586,9 @@ class IntentContainer:
             if self._shutdown.is_set():
                 return
             try:
-                self.train()
+                # the refresh is left to the pipeline's worker or the next
+                # train(): this thread ends as soon as nothing is dirty
+                self.train(refresh=False)
             except Exception:
                 # The thread boundary is the end of the line: an exception
                 # raised here has nowhere to propagate to. Letting it

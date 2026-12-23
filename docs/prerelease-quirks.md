@@ -4,6 +4,23 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
+## After 2.3.4a1 — a changed intent refreshes the models of the others
+
+Each intent trains against the lines of all other intents, but the cache only
+compared an intent's own lines. A model stayed as it was when another intent
+changed, and an intent that trained before the last skill registered never saw
+the lines of the later skills.
+
+A record next to each model names what it was trained against
+(`<name>.intent.seen`). After 60 seconds without a registration, the
+background worker trains again the networks whose view of the other intents
+changed, those that find the slot values included. The old models answer in the meantime. A restart without a change
+trains nothing. Models from an older cache have no record, so each is trained
+again once.
+
+`IntentContainer.train()` refreshes in the same call. `train(refresh=False)`
+skips it, and `refresh()` runs it alone.
+
 ## Unreleased — the trained-model cache is atomic and bounded
 
 - An upgrade of the package no longer trains the intents again by itself. The
