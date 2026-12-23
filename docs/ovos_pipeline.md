@@ -1,202 +1,115 @@
-# OVOS Pipeline Plugin
+# In OpenVoiceOS
 
-`PadatiousPipeline` integrates Padatious as a confidence-based intent matcher in the OVOS pipeline system.
+<!-- agent-hint
+covers: bus topics, match result, session filters, context, training
+source: ovos_padatious/opm.py
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/architecture.md
+-->
 
-## Entry Point
+This page tells how the `PadatiousPipeline` plugin talks to the rest of OpenVoiceOS.
+The [README](../README.md#where-it-goes-in-the-pipeline) gives the pipeline ids and the configuration keys.
+The old ids `padatious_high`, `padatious_medium` and `padatious_low` are mapped to these ids by ovos-core.
 
-The plugin is registered via `setup.py` / `setup.cfg` entry points and discovered automatically by OVOS.
+## Bus messages that the plugin reads
 
-```
-ovos.pipeline.padatious = ovos_padatious.opm:PadatiousPipeline
-```
+A skill registers its intents on one of two sets of topics.
+The plugin reads both, and one name from both sets is one intent.
 
-## Configuration
-
-Place configuration under `"intent_boxes"` → `"ovos-padatious-pipeline-plugin"` in your OVOS `mycroft.conf`:
-
-```json
-{
-  "intent_boxes": {
-    "ovos-padatious-pipeline-plugin": {
-      "conf_high": 0.95,
-      "conf_med": 0.8,
-      "conf_low": 0.5,
-      "domain_engine": false,
-      "instant_train": false,
-      "intent_cache": "~/.local/share/mycroft/intent_cache",
-      "persistent_intent_cache": true,
-      "intent_cache_max_mb": 512,
-      "inference_workers": 4,
-      "disable_padaos": false,
-      "cast_to_ascii": false,
-      "stem": false,
-      "blacklisted_labels": []
-    }
-  }
-}
-```
-
-### Configuration Keys
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `conf_high` | `float` | `0.95` | Minimum confidence for `match_high`. |
-| `conf_med` | `float` | `0.80` | Minimum confidence for `match_medium`. |
-| `conf_low` | `float` | `0.50` | Minimum confidence for `match_low`. |
-| `domain_engine` | `bool` | `false` | Use `DomainIntentContainer` instead of `IntentContainer`. Groups intents by skill for faster disambiguation. |
-| `instant_train` | `bool` | `false` | Trigger training immediately after each intent registration instead of waiting for the `mycroft.skills.train` bus event. |
-| `intent_cache` | `str` | XDG data home | Override the directory where trained models are cached. |
-| `persistent_intent_cache` | `bool` | `true` | `false` keeps the trained models in a temporary directory that is deleted at shutdown, so every start trains every intent again. |
-| `intent_cache_max_mb` | `number` | `512` | Pruning threshold for the model entries of the whole cache, every language included, checked at start: above it the cache loses its models that were used longest ago, down to 90 % of it. Each start also removes the network files that no hash owns and that are older than an hour, whatever this value is. The limit counts and removes only the plugin's own entries, in language directories that carry the `.padatious-intent-cache` marker; other files and directories under `intent_cache` are never counted or removed. Not a cap: the cache grows until the next start. `0` means no limit: no model is removed for size. A value that is not a finite number of at least 0 (a boolean, `inf`, `nan`, a negative number, a text that is not a number) logs a warning and uses `512`. |
-| `inference_workers` | positive `int` | Python default | Maximum reusable worker threads **per `IntentContainer`** — not per language. Must be a positive integer (zero, negatives and booleans are rejected). With `domain_engine` enabled one language owns a domain-classifier container plus one container per domain, and each gets its own pool of this size, so the per-language ceiling is `inference_workers x (1 + domains)`. |
-| `disable_padaos` | `bool` | `false` | Disable the fast regex exact-match layer (padaos). Only the neural network is used. |
-| `cast_to_ascii` | `bool` | `false` | Strip accented characters and punctuation from utterances before matching. |
-| `stem` | `bool` | `false` | Apply Snowball stemming to utterances and training samples. Improves recall for inflected languages. |
-| `blacklisted_labels` | `list[str]` | `[]` | Intent labels excluded from training and matching. Each entry is either an exact `<skill_id>:<intent_name>` id or an fnmatch glob (e.g. `some-skill.openvoiceos:*` blacklists a whole skill). Applied both at registration, where a matching intent is never trained, and again at match emission, where a result whose label matches is filtered out. |
-
-The pipeline resolves deterministic Padaos matches before scheduling neural
-inference. Neural matching still runs when there is no allowed exact match, and
-the public `calc_intents()` API continues to return both neural and exact
-candidates.
-
-### Cache directory suffixes
-
-The actual cache path is modified automatically based on active options:
-
-| Option active | Suffix appended |
-|---|---|
-| `domain_engine: true` | `_domain` |
-| `stem: true` | `_stemmer` |
-| `cast_to_ascii: true` | `_normalized` |
-
-This allows switching between configurations without invalidating unrelated caches.
-
-## Messagebus Events
-
-The plugin subscribes to and emits the following events on the OVOS messagebus.
-
-### Subscribed (incoming)
-
-| Event | Handler | Description |
+| Topic | Handler | Purpose |
 |---|---|---|
-| `padatious:register_intent` | `register_intent` | Register a new intent from a skill. |
-| `padatious:register_entity` | `register_entity` | Register a new entity from a skill. |
-| `detach_intent` | `handle_detach_intent` | Remove a specific intent. |
-| `detach_skill` | `handle_detach_skill` | Remove all intents belonging to a skill. |
-| `intent.service.padatious.get` | `handle_get_padatious` | Parse an utterance and return the best intent. |
-| `intent.service.padatious.manifest.get` | `handle_padatious_manifest` | Return a list of all registered intent names. |
-| `intent.service.padatious.entities.manifest.get` | `handle_entity_manifest` | Return a list of all registered entity definitions. |
-| `mycroft.skills.train` | `train` | Trigger training of all pending intents (asynchronous - see below). |
+| `padatious:register_intent` | `register_intent` | Register an intent (legacy topic). |
+| `padatious:register_entity` | `register_entity` | Register an entity (legacy topic). |
+| `ovos.intent.register.template` | `handle_register_template` | Register an intent. |
+| `ovos.entity.register` | `handle_register_entity_spec` | Register an entity. |
+| `ovos.intent.deregister` | `handle_deregister_intent_spec` | Remove an intent. |
+| `ovos.entity.deregister` | `handle_deregister_entity_spec` | Remove an entity. |
+| `ovos.skill.deregister` | `handle_deregister_skill_spec` | Remove all intents and entities of a skill. |
+| `ovos.intent.enable` | `handle_enable_intent_spec` | Enable an intent for one session. |
+| `ovos.intent.disable` | `handle_disable_intent_spec` | Disable an intent for one session. |
+| `detach_intent` | `handle_detach_intent` | Remove an intent (legacy topic). |
+| `detach_skill` | `handle_detach_skill` | Remove all intents of a skill (legacy topic). |
+| `mycroft.skills.train` | `train` | Start training. |
+| `intent.service.padatious.get` | `handle_get_padatious` | Ask for the best intent of an utterance. |
+| `intent.service.padatious.manifest.get` | `handle_padatious_manifest` | Ask for the intent names. |
+| `intent.service.padatious.entities.manifest.get` | `handle_entity_manifest` | Ask for the entity registrations. |
 
-### Emitted (outgoing)
+The plugin does not read `ovos.intent.register.keyword`.
 
-| Event | When |
+- A legacy registration needs `skill_id` in the message context.
+- A template registration needs `skill_id` and `intent_name` or `entity_name` in the data, and `samples`.
+- The plugin removes a `.intent` suffix from an intent name.
+- A deregistration ignores `lang` and acts on all languages ([issue 150](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/150)).
+
+## Bus messages that the plugin sends
+
+| Topic | When |
 |---|---|
-| `mycroft.skills.trained` | After training completes (or when there is nothing to train). |
-| `intent.service.padatious.reply` | In response to `intent.service.padatious.get`. |
-| `intent.service.padatious.manifest` | In response to `intent.service.padatious.manifest.get`. |
-| `intent.service.padatious.entities.manifest` | In response to `intent.service.padatious.entities.manifest.get`. |
+| `mycroft.skills.trained` | A training pass succeeds, or there is nothing to train. |
+| `intent.service.padatious.reply` | Answer to `intent.service.padatious.get`. |
+| `intent.service.padatious.manifest` | Answer to the manifest question. |
+| `intent.service.padatious.entities.manifest` | Answer to the entity manifest question. |
 
-## Training Is Asynchronous
+The `get` question applies no threshold, no stemming and no `cast_to_ascii`.
 
-Training and compiling always happen on a single background worker, never
-on the thread that made a query or a registration — including a
-container's very first pass ever, `mycroft.skills.train` (`train`, the
-same method register handlers call), and `domain_engine: true`
-(`DomainIntentContainer` mirrors the same rule for its cross-domain
-container and every per-domain sub-container, including their shared
-debounce/quiet-window logic). The one exception is `instant_train` mode:
-an explicit, opt-in config flag that promises a registration is fully
-trained by the time the triggering call returns, at the cost of blocking
-that call for the full compile+train duration.
+## Match result
 
-Outside `instant_train`, the `intent.service.padatious.get` getter and
-every other match-path entry point NEVER wait for a compile - they answer
-immediately from whatever state already exists. This holds while a compile
-is actually in flight, not just between passes: the background pass builds
-its regexes against a private snapshot and takes the padaos lock only to
-snapshot and to publish, so neither a query nor a registration arriving mid-pass
-- both delivered on the same bus thread - waits for it. What a match sees
-in that window is the following:
+A match has these values.
 
-- Before a container has EVER compiled, the padaos exact-match layer has
-  nothing to contribute and answers no match at all, but the neural tier
-  can still answer from a hash-cache-hit object it already loaded
-  synchronously at registration time (see `TrainingManager.add`) - so a
-  query in this window may get a real, if lower-confidence, match rather
-  than a hard `None`.
-- Once a compile has landed at least once, a **removal or a disable**
-  (`detach_intent`/`detach_skill`, OVOS-INTENT-4 §8.5 enable/disable) is
-  reflected immediately - a removed intent is dropped from the served
-  state right away, and a disabled intent is filtered at match time by
-  name - never waiting on a recompile to forget it.
-- An **addition or a replacement** (a new intent/entity, or re-registering
-  an existing name with different samples) only becomes matchable once the
-  background pass actually compiles it. A replacement's OLD compiled
-  template stops matching immediately, though - dropped the moment the
-  new registration lands, the same as an outright removal - so a query in
-  between never gets a stale match, only no match until the new content
-  compiles. This holds at the pipeline's own query cache too: registering
-  invalidates it right away, so a query answered from the old definition
-  moments earlier does not keep echoing that answer until the next
-  compile.
-- A match answered "no match" before a container's first compile pass
-  landed is not cached forever: the pass, however it was triggered
-  (including one kicked off by the query itself rather than by
-  `mycroft.skills.train`), invalidates that cached answer so the same
-  utterance is re-evaluated fresh once the pass completes.
+| Field | Value |
+|---|---|
+| `match_type` | The intent name, such as `<skill_id>:<intent_name>`. |
+| `match_data` | The slot values. |
+| `skill_id` | The part of the name before the first `:`. |
+| `utterance` | The normalized utterance. |
 
-A lang whose compile keeps raising is retried with exponential backoff
-(starting at 2 seconds, doubling, capped at 5 minutes) instead of at the
-worker's normal debounce cadence. After enough consecutive failures for a
-given language, that language stops retrying until a registration change
-touches it again; `mycroft.skills.trained` is only ever emitted for a pass
-that actually trained something, never for one that raised.
+## Session filters
 
-A test or tool that registers something and needs to query it
-deterministically right afterward — without polling internal container
-flags — can call `PadatiousPipeline.wait_until_trained(timeout=...)`. It
-joins the background worker (spawning one if none is running, then
-waiting on it) and never trains on the calling thread itself, so the
-`timeout` is honoured even while a pass is already in flight; it returns
-`False` rather than hanging past the deadline. This is a synchronization
-helper for tests and tooling; production skills should rely on
-`mycroft.skills.trained` instead.
+The plugin skips the intents in `session.blacklisted_intents` and the skills in `session.blacklisted_skills`.
 
-## Multilingual Support
+`ovos.intent.disable` applies to the session of the message only.
+A disable under the default session does not reach named sessions ([issue 219](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/219)).
 
-The pipeline maintains a separate `IntentContainer` per language. Languages are taken from the OVOS `lang` and `secondary_langs` core configuration keys.
+## Context and typed slots
 
-When matching, the pipeline finds the closest registered language with `ovos_spec_tools.closest_lang` (a distance of 10 or less is accepted).
+A registration can carry `requires_context` and `excludes_context`.
+The plugin drops a match when the session context does not satisfy them.
 
-```json
-{
-  "lang": "en-US",
-  "secondary_langs": ["de-DE", "fr-FR"]
-}
-```
+When the utterance gives no value for a declared slot, the session context can fill it.
 
-## Stemming Support
+A registration can list values that a slot must not take, in `slot_blacklist`.
+The plugin drops a slot value that is equal to such a value, then the context can fill the slot.
+This comparison fails for a value that normalization changes ([issue 220](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/220)).
 
-When `stem: true` is set, a `Stemmer` wrapping [Snowball](https://snowballstem.org/) is created per language. Supported language codes:
+For a typed slot such as `{number:count}`, the plugin reads the `typed_slots` map of the utterance message.
+When the map lists values of that type, the slot must overlap one of them.
 
-`ar`, `eu`, `ca`, `da`, `nl`, `en`, `fi`, `fr`, `de`, `el`, `hi`, `hu`, `id`, `ga`, `it`, `lt`, `ne`, `no`, `pt`, `ro`, `ru`, `sr`, `es`, `sv`, `ta`, `tr`
+## Training
 
-Utterances for unsupported languages are passed through without stemming.
+A registration starts a background worker.
+The worker waits until no registration arrives for 2 seconds, then trains.
+It waits 60 seconds at most.
+`mycroft.skills.train` starts the same worker.
 
-## Confidence Tiers
+Queries do not wait for training, with one exception.
+Before the first training of a language ends, a query can wait up to 3 seconds.
+After that, the old models answer while the worker trains their replacements.
+A removed intent stops matching at once.
+An added intent matches after its training.
+A changed intent loses its old exact match at once, and keeps its old network until the replacement is ready.
 
-The OVOS pipeline calls matchers at three confidence levels in sequence:
+After 60 seconds without a registration, the worker trains again the models that other intents made stale.
 
-1. `match_high` (≥ `conf_high`, default 0.95): very confident matches
-2. `match_medium` (≥ `conf_med`, default 0.8): good matches
-3. `match_low` (≥ `conf_low`, default 0.5): lower-confidence fallback
+With `instant_train: true`, an intent registration, removal or deregistration trains on the calling thread.
+An entity registration still trains in the background.
 
-Exact regex matches from the padaos layer always receive a confidence of `1.0` and will therefore always satisfy `match_high`.
+When the training of a language fails, the worker tries again after 2 seconds, then doubles the delay.
+The delay is at most 300 seconds.
+After 5 failures in a row, it stops until a registration changes that language.
 
-## Word Limit
-
-Utterances longer than **50 words** are silently skipped to avoid excessive computation. This limit is not configurable.
+A test or a tool can wait for training with `PadatiousPipeline.wait_until_trained(timeout=...)`.
+It returns `False` when the time ends first.
 
 ---
-[← API Reference](api_reference.md) · [Home](README.md) · [Architecture →](architecture.md)
+[← Prev](intent_format.md) · [Home](index.md) · [Next →](api_reference.md)

@@ -1,289 +1,103 @@
-# API Reference
+# From Python
 
-## `ovos_padatious.IntentContainer`
+<!-- agent-hint
+covers: IntentContainer, DomainIntentContainer, MatchData, the command line
+source: ovos_padatious/intent_container.py, ovos_padatious/domain_container.py, ovos_padatious/match_data.py, ovos_padatious/__main__.py
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/intent_format.md
+-->
 
-The primary interface for training and querying intents.
-
-```python
-from ovos_padatious import IntentContainer
-```
-
-### Constructor
-
-```python
-IntentContainer(cache_dir: str = None, disable_padaos: bool = False,
-                inference_workers: int = None)
-```
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `cache_dir` | `str` | XDG data home | Directory used to cache trained neural network models and hash files. Created automatically if it does not exist. |
-| `disable_padaos` | `bool` | `False` | Disable the fast regex-based exact matcher (padaos). Useful when only the neural network matcher is desired. |
-| `inference_workers` | `int` | Python default | Maximum reusable worker threads for neural intent matching. Must be positive when provided. |
-
-### Methods
-
-#### `add_intent`
+This page lists the public classes of `ovos_padatious`.
+Use them to match text without OpenVoiceOS.
 
 ```python
-add_intent(name: str, lines: List[str],
-           reload_cache: bool = False,
-           must_train: bool = True,
-           blacklisted_words: List[str] = None,
-           required_keywords: List[str] = None) -> None
+from ovos_padatious import IntentContainer, DomainIntentContainer, MatchData
 ```
 
-Register an intent from a list of sample utterances.
+## IntentContainer
 
-| Parameter | Description |
+```python
+IntentContainer(cache_dir=None, disable_padaos=False, inference_workers=None, pattern_cache_name="padaos-patterns.json")
+```
+
+`cache_dir` holds the trained models. The default is `intent_cache` in the XDG data folder.
+
+```python
+IntentContainer.add_intent(name, lines, reload_cache=False, must_train=True, blacklisted_words=None, required_keywords=None)
+IntentContainer.load_intent(name, file_name, reload_cache=False, must_train=True)
+IntentContainer.add_entity(name, lines, reload_cache=False, must_train=True)
+IntentContainer.load_entity(name, file_name, reload_cache=False, must_train=True)
+IntentContainer.remove_intent(name)
+IntentContainer.remove_entity(name)
+IntentContainer.train(debug=True, force=False, single_thread=None, timeout=None, refresh=True)
+IntentContainer.refresh()
+IntentContainer.calc_intent(query)
+IntentContainer.calc_intents(query)
+IntentContainer.calc_exact_intents(query)
+IntentContainer.clear()
+IntentContainer.shutdown(wait=True)
+IntentContainer.instantiate_from_disk()
+IntentContainer.get_training_args()
+IntentContainer.apply_training_args(data)
+```
+
+- Give an entity name without braces.
+- `train` trains only what changed. A model with the same hash loads from the cache. `single_thread` and `timeout` are ignored.
+- `refresh=False` skips the models that other intents made stale. Call `refresh()` after the last registration.
+- Call `train` before you query. A query on an untrained container starts a background pass and waits up to 3 seconds.
+- `calc_intent` returns the best match, or a `MatchData` with an empty `name`.
+- `calc_intents` returns a match for each scored intent, in no fixed order.
+- `calc_exact_intents` uses only the exact-match layer.
+- `clear` empties the container. It does not delete the cache files.
+- `instantiate_from_disk` reads `.intent` and `.entity` text files in `cache_dir`. The cache does not write these text files.
+- `get_training_args` returns the recorded calls, and `apply_training_args` replays them.
+
+## DomainIntentContainer
+
+It holds one `IntentContainer` for each domain, and one that picks the domain.
+The pipeline uses the skill id as the domain.
+
+```python
+DomainIntentContainer(cache_dir=None, disable_padaos=False, inference_workers=None)
+```
+
+```python
+DomainIntentContainer.add_domain_intent(domain_name, intent_name, intent_samples, blacklisted_words=None, required_keywords=None)
+DomainIntentContainer.add_domain_entity(domain_name, entity_name, entity_samples)
+DomainIntentContainer.remove_domain_intent(domain_name, intent_name)
+DomainIntentContainer.remove_domain_entity(domain_name, entity_name)
+DomainIntentContainer.remove_domain(domain_name)
+DomainIntentContainer.train(refresh=True)
+DomainIntentContainer.calc_domain(query)
+DomainIntentContainer.calc_domains(query)
+DomainIntentContainer.calc_intent(query, domain=None)
+DomainIntentContainer.calc_intents(query, domain=None, top_k_domains=2)
+```
+
+Without a `domain`, `calc_intents` searches the two best domains and sorts the matches by score.
+
+## MatchData
+
+| Attribute | Content |
 |---|---|
-| `name` | Unique intent name. |
-| `lines` | Sample utterances (may use the intent format syntax). |
-| `reload_cache` | Ignore cached model and force re-training. |
-| `must_train` | Mark the container as needing training. |
-| `blacklisted_words` | Suppress matches that contain any of these words. |
-| `required_keywords` | When not empty, suppress matches that contain none of these keywords. |
+| `name` | The intent name. |
+| `sent` | The query. It is a string for a neural match and a token list for an exact match. |
+| `conf` | The score, from 0 to 1. |
+| `matches` | The slot values, keyed by slot name. |
 
-#### `load_intent`
+`result["query"]`, `"query" in result` and `result.get("query")` read the slot values.
+An exact match keeps the case of the query in the values.
+A neural match returns the values in lowercase.
 
-```python
-load_intent(name: str, file_name: str,
-            reload_cache: bool = False,
-            must_train: bool = True) -> None
+## Command line
+
+The module trains `.intent` and `.entity` files into a folder.
+The name of a file, without the suffix, is the name of the intent or entity.
+
+```bash
+python -m ovos_padatious train intent_cache weather.intent weekday.entity
 ```
-
-Register an intent by loading samples from a `.intent` file.
-
-#### `add_entity`
-
-```python
-add_entity(name: str, lines: List[str],
-           reload_cache: bool = False,
-           must_train: bool = True) -> None
-```
-
-Register a named entity with example values.
-
-```python
-container.add_intent('weather', ['will it rain on {weekday}?'])
-container.add_entity('weekday', ['monday', 'tuesday', 'wednesday'])
-```
-
-#### `load_entity`
-
-```python
-load_entity(name: str, file_name: str,
-            reload_cache: bool = False,
-            must_train: bool = True) -> None
-```
-
-Register an entity by loading values from a `.entity` file.
-
-#### `remove_intent`
-
-```python
-remove_intent(name: str) -> None
-```
-
-Remove a registered intent and mark the container as needing re-training.
-
-#### `remove_entity`
-
-```python
-remove_entity(name: str) -> None
-```
-
-Remove a registered entity.
-
-#### `train`
-
-```python
-train(debug: bool = True, force: bool = False, refresh: bool = True) -> bool
-```
-
-Train all intents and entities that have changed since the last training run. Returns `True` on success.
-
-Hash-based caching means only intents/entities whose training data has changed are actually re-trained.
-That includes the lines of other intents, which are the negative samples; see [Theory](theory.md#caching-and-incremental-training).
-
-| Parameter | Description |
-|---|---|
-| `debug` | Print a message for each intent being trained. |
-| `refresh` | Also train the unchanged intents that a change in other intents made stale. Pass `False` while registrations still arrive, and call `refresh()` after the last one. The pass that a query starts in the background does not refresh. |
-| `force` | Train even if nothing has changed. |
-
-> **Note:** `single_thread` and `timeout` parameters are deprecated and ignored.
-
-#### `calc_intent`
-
-```python
-calc_intent(query: str) -> MatchData
-```
-
-Return the single best-matching intent for the given query. Automatically trains if needed.
-
-#### `calc_intents`
-
-```python
-calc_intents(query: str) -> List[MatchData]
-```
-
-Return all intents scored against the query, sorted by confidence. Useful for debugging or handling ambiguous input.
-
-#### `instantiate_from_disk`
-
-```python
-instantiate_from_disk() -> None
-```
-
-Reload cached models from `cache_dir` without re-training. Call this after constructing a container that should resume from a previous session.
-
-#### `clear`
-
-```python
-clear() -> None
-```
-
-Reset the container, discarding all registered intents, entities, and cached data.
-
-#### `get_training_args` / `apply_training_args`
-
-```python
-get_training_args() -> List[Dict[str, Any]]
-apply_training_args(data: List[Dict[str, Any]]) -> None
-```
-
-Serialize and replay the sequence of `add_intent` / `add_entity` calls. Useful for transferring container state.
 
 ---
-
-## `ovos_padatious.DomainIntentContainer`
-
-A hierarchical engine that first classifies a query into a **domain** and then matches the intent within that domain. This reduces interference between intents from different skills.
-
-```python
-from ovos_padatious import DomainIntentContainer
-```
-
-### Constructor
-
-```python
-DomainIntentContainer(cache_dir: str = None, disable_padaos: bool = False)
-```
-
-Same parameters as `IntentContainer`.
-
-### Methods
-
-#### `add_domain_intent`
-
-```python
-add_domain_intent(domain_name: str, intent_name: str,
-                  intent_samples: List[str],
-                  blacklisted_words: List[str] = None,
-                  required_keywords: List[str] = None) -> None
-```
-
-Register an intent within a named domain.
-
-#### `add_domain_entity`
-
-```python
-add_domain_entity(domain_name: str, entity_name: str,
-                  entity_samples: List[str]) -> None
-```
-
-Register an entity scoped to a domain.
-
-#### `remove_domain_intent` / `remove_domain_entity`
-
-```python
-remove_domain_intent(domain_name: str, intent_name: str) -> None
-remove_domain_entity(domain_name: str, entity_name: str) -> None
-```
-
-Remove an intent or entity from a domain.
-
-#### `remove_domain`
-
-```python
-remove_domain(domain_name: str) -> None
-```
-
-Remove an entire domain and all its intents and entities.
-
-#### `calc_intent`
-
-```python
-calc_intent(query: str, domain: str = None) -> MatchData
-```
-
-Return the best intent match. If `domain` is not provided the engine first determines the best-matching domain automatically.
-
-#### `calc_intents`
-
-```python
-calc_intents(query: str, domain: str = None, top_k_domains: int = 2) -> List[MatchData]
-```
-
-Return matching intents from the top `top_k_domains` domains (or a specific domain).
-
-#### `calc_domain` / `calc_domains`
-
-```python
-calc_domain(query: str) -> MatchData
-calc_domains(query: str) -> List[MatchData]
-```
-
-Return the best (or all) domain matches for a query without resolving the final intent.
-
-#### `train`
-
-```python
-train() -> None
-```
-
-Train the domain classifier and all per-domain intent containers.
-
----
-
-## `ovos_padatious.MatchData`
-
-Returned by `calc_intent` and `calc_intents`.
-
-```python
-from ovos_padatious import MatchData
-```
-
-### Attributes
-
-| Attribute | Type | Description |
-|---|---|---|
-| `name` | `str` | Name of the matched intent, or `''` for no match. |
-| `sent` | `str` | The query string (after entity extraction). |
-| `conf` | `float` | Confidence score from `0.0` (no match) to `1.0` (perfect match). |
-| `matches` | `dict` | Extracted entity values, keyed by slot name. |
-
-### Usage
-
-```python
-result = container.calc_intent('search for cats on CatTube')
-
-print(result.name)        # 'search'
-print(result.conf)        # e.g. 0.98
-print(result.matches)     # {'query': 'cats', 'engine': 'CatTube'}
-print(result['query'])    # 'cats'        (dict-style access)
-print('query' in result)  # True
-print(result.get('engine', 'google'))  # 'CatTube'
-```
-
-### `detokenize()`
-
-```python
-result.detokenize()
-```
-
-Converts `sent` and `matches` from token lists back to human-readable strings, handling apostrophes correctly. The OVOS pipeline calls this automatically. Direct usage typically does not need it.
-
----
-[← Intent Format](intent_format.md) · [Home](README.md) · [OVOS Pipeline →](ovos_pipeline.md)
+[← Prev](ovos_pipeline.md) · [Home](index.md) · [Next →](theory.md)
