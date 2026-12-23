@@ -30,8 +30,6 @@ def bound_word(line, utterance, template="spell {word}", **config):
         pipeline.shutdown()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="ovos-padatious-pipeline-plugin#220")
 @pytest.mark.parametrize("line, utterance, config", [
     ("Ten...", "spell ten", {}),
     ("tę, która", "spell tę która", {}),

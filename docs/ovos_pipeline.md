@@ -71,6 +71,26 @@ The actual cache path is modified automatically based on active options:
 
 This allows switching between configurations without invalidating unrelated caches.
 
+## Slot Blacklists
+
+A skill can list values that must not fill a slot, for example pronouns. The
+file has the name of the slot: `locale/en-US/word.blacklist` for `{word}`.
+`ovos-workshop` reads the file and sends its lines in the `slot_blacklist` field
+of the intent registration. The skill needs no code for this.
+
+When the utterance puts an excluded value in the slot, the intent still matches,
+but the slot is not in the match data. A value for the same slot from the
+session context can then fill it. If there is none, the handler gets no value
+and can ask the user.
+
+- The whole value must equal a line. The line `it` excludes `it`, but not
+  `the it crowd`.
+- Letter case and punctuation do not count: `Ten...` excludes `ten`.
+- With `cast_to_ascii` or `stem`, a line also excludes the changed form of its
+  value. With `cast_to_ascii`, the line `això` excludes `aixo`.
+- Without `cast_to_ascii`, accents count: the line `où` does not exclude `ou`.
+- Each language has its own lines.
+
 ## Messagebus Events
 
 The plugin subscribes to and emits the following events on the OVOS messagebus.
