@@ -6,13 +6,15 @@ This page tracks user-visible behavior changes since the last stable release,
 
 ## After 2.3.9a1 — a slot blacklist line counts in the normalized form
 
-A line of a slot blacklist excludes its value when `cast_to_ascii` or `stem`
-changes the spelling of the utterance. The line `això` excludes the bound value
-`aixo`, and with `stem` the line `others` excludes `other`. Punctuation in a
-line does not count: `Ten...` excludes `ten`.
+A skill can list words that must not fill a slot
+([Slot Blacklists](ovos_pipeline.md#slot-blacklists)). In 2.3.9a1 and older,
+`cast_to_ascii` changed `ça` to `ca`, but the line of the skill was still `ça`.
+The two did not match, and the skill got `ca` as a value. `stem` had the same
+effect, and so had punctuation in a line.
 
-Before, the bound value was compared with the line as the skill wrote it, and
-the excluded value filled the slot.
+In later versions the line `ça` also excludes `ca`, with `stem` the line
+`others` excludes `other`, and the line `Ten...` excludes `ten`. The skill gets
+no value for the slot.
 
 Python 3.11 is the oldest supported version.
 

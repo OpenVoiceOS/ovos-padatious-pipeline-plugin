@@ -73,23 +73,38 @@ This allows switching between configurations without invalidating unrelated cach
 
 ## Slot Blacklists
 
-A skill can list values that must not fill a slot, for example pronouns. The
-file has the name of the slot: `locale/en-US/word.blacklist` for `{word}`.
-`ovos-workshop` reads the file and sends its lines in the `slot_blacklist` field
-of the intent registration. The skill needs no code for this.
+A skill can list values that must not fill a slot, for example pronouns. Make
+one file for each language. The file has the name of the slot, and each line is
+one value. For the slot `{word}`:
 
-When the utterance puts an excluded value in the slot, the intent still matches,
-but the slot is not in the match data. A value for the same slot from the
-session context can then fill it. If there is none, the handler gets no value
-and can ask the user.
+```
+locale/en-US/word.blacklist     locale/ca-ES/word.blacklist
+it                              això
+that                            allò
+```
+
+`ovos-workshop` 9.5.2a1 or later reads the files and sends the lines to the
+engine with each intent that has the slot. When the utterance puts an excluded
+value in the slot, the intent still matches, but the slot is not in the message.
+The handler must accept a missing slot:
+
+```python
+word = message.data.get("word")
+if not word:
+    word = self.get_response("which_word")
+```
+
+If the session context has a value for the slot, the handler gets that value.
+The blacklist does not apply to it.
 
 - The whole value must equal a line. The line `it` excludes `it`, but not
   `the it crowd`.
-- Letter case and punctuation do not count: `Ten...` excludes `ten`.
-- With `cast_to_ascii` or `stem`, a line also excludes the changed form of its
-  value. With `cast_to_ascii`, the line `això` excludes `aixo`.
+- Letter case and punctuation do not count. The line `It.` excludes the spoken
+  value `it`.
+- `cast_to_ascii` and `stem` change the value: with `cast_to_ascii`, `això`
+  becomes `aixo`. The line `això` excludes that form too. Version 2.3.9a1 and
+  older do not do this, and the excluded value fills the slot.
 - Without `cast_to_ascii`, accents count: the line `où` does not exclude `ou`.
-- Each language has its own lines.
 
 ## Messagebus Events
 
