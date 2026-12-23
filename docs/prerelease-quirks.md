@@ -409,6 +409,9 @@ retrain the first time they are loaded (see the cache-clear fix below).
   time instead of double-registering (#89, #95).
 - **`blacklisted_words` forwarded to `add_intent`** by keyword, fixing a
   parameter that was silently dropped in some call shapes (#83).
+- **A disable under the `default` session reaches every session (#219).** In
+  versions 2.0.18a1 to 2.3.9a1, a satellite still matched the intent. See
+  [Disable and enable an intent](ovos_pipeline.md#disable-and-enable-an-intent).
 
 ## Training determinism changed with the 2.0.0a1 backend swap
 

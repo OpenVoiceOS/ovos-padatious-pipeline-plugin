@@ -20,6 +20,7 @@ addition to* the legacy ``padatious:register_intent`` family. These tests
 verify the spec payloads land in the same internal container.
 
 """
+from threading import Thread
 from unittest import TestCase, mock
 
 from ovos_bus_client.message import Message
@@ -216,26 +217,152 @@ class TestIntent4Registration(TestCase):
         self.assertIsNotNone(pipeline.calc_intent(["play music"], "en-US", msg_sat1))
         pipeline.shutdown()
 
-    def test_disable_on_default_session_suppresses_only_default(self):
-        """A disable issued with no explicit session context (default
-        session) must not suppress a named satellite session."""
+    def _trained_pipeline(self):
         pipeline = PadatiousPipeline(mock.Mock(), config={"instant_train": True})
+        self.addCleanup(pipeline.shutdown)
         pipeline.first_train.set()
         pipeline.handle_register_template(
             template_msg("music.skill", "play_music", ["play music"]))
         pipeline.wait_until_trained(timeout=10.0)
+        return pipeline
 
+    @staticmethod
+    def _toggle_msg(topic, context):
+        return Message(topic, {"skill_id": "music.skill",
+                               "intent_name": "play_music", "lang": "en-US"},
+                       context)
+
+    @staticmethod
+    def _matches(pipeline, context):
+        msg = Message("recognizer_loop:utterance", {}, context)
+        return pipeline.calc_intent(["play music"], "en-US", msg) is not None
+
+    def test_disable_on_default_session_is_device_wide(self):
+        """OVOS-INTENT-4 §8.5: every session inherits the default
+        registration, so a disable under the default session reaches them."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, {"skill_id": "music.skill"}))
+        self.assertFalse(self._matches(pipeline, {}))
+        self.assertFalse(self._matches(pipeline, session_ctx("sat-1")))
+
+        pipeline.handle_enable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_ENABLE, {"skill_id": "music.skill"}))
+        self.assertTrue(self._matches(pipeline, {}))
+        self.assertTrue(self._matches(pipeline, session_ctx("sat-1")))
+
+    def test_enable_on_named_session_keeps_the_default_disable(self):
+        """OVOS-INTENT-4 §8.5: enable re-arms what a disable on the same
+        session suppressed, not what the default session suppressed."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, {"skill_id": "music.skill"}))
+        pipeline.handle_enable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_ENABLE,
+                             session_ctx("sat-1", "music.skill")))
+        self.assertFalse(self._matches(pipeline, session_ctx("sat-1")))
+
+    def test_enable_on_default_session_keeps_the_named_disable(self):
+        """OVOS-INTENT-4 §8.5: a disable under a named session ends only with
+        an enable under that session."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE,
+                             session_ctx("sat-1", "music.skill")))
+        pipeline.handle_enable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_ENABLE, {"skill_id": "music.skill"}))
+        self.assertFalse(self._matches(pipeline, session_ctx("sat-1")))
+        self.assertTrue(self._matches(pipeline, {}))
+
+    def test_disable_after_deregister_is_a_noop(self):
+        """OVOS-INTENT-4 §8.5: a disable of an intent that is not registered
+        changes nothing, so a later registration starts enabled."""
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_deregister_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DEREGISTER, context))
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    def test_registration_keeps_the_disable(self):
+        """OVOS-INTENT-4 §8.1: a replacement preserves the disabled state."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, {"skill_id": "music.skill"}))
+        pipeline.handle_register_template(
+            template_msg("music.skill", "play_music", ["play music", "start music"]))
+        pipeline.wait_until_trained(timeout=10.0)
+        self.assertFalse(self._matches(pipeline, {}))
+
+    def test_deregistration_keeps_the_disable_of_other_intents(self):
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_register_template(
+            template_msg("music.skill", "stop_music", ["stop music"]))
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        pipeline.handle_deregister_intent_spec(Message(
+            SpecMessage.INTENT_DEREGISTER,
+            {"skill_id": "music.skill", "intent_name": "stop_music"}, context))
+        self.assertFalse(self._matches(pipeline, {}))
+
+    def test_deregistration_during_a_disable_leaves_no_disabled_state(self):
+        """Bus handlers run concurrently. A deregistration that starts after
+        the disable found the intent must still reset the state (§8.1)."""
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        threads = []
+
+        class Registered(list):
+            def __contains__(self, name):
+                found = super().__contains__(name)
+                if not threads:
+                    threads.append(Thread(
+                        target=pipeline.handle_deregister_intent_spec,
+                        args=(Message(SpecMessage.INTENT_DEREGISTER,
+                                      {"skill_id": "music.skill",
+                                       "intent_name": "play_music"}, context),)))
+                    threads[0].start()
+                    threads[0].join(0.5)
+                return found
+
+        pipeline.registered_intents = Registered(pipeline.registered_intents)
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        threads[0].join(10)
+        self.assertEqual(pipeline.registered_intents, [])
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    def test_legacy_detach_intent_resets_the_disable(self):
+        """OVOS-INTENT-4 §8.1: a deregistration resets the state. The legacy
+        topics deregister too."""
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        pipeline.handle_detach_intent(Message(
+            "detach_intent", {"intent_name": "music.skill:play_music"}, context))
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    def test_legacy_detach_skill_resets_the_disable(self):
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        pipeline.handle_detach_skill(Message(
+            "detach_skill", {"skill_id": "music.skill"}, context))
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    def test_disable_accepts_the_legacy_intent_suffix(self):
+        """Registration folds ``play_music.intent`` onto ``play_music``, so a
+        disable with either name reaches the intent."""
+        pipeline = self._trained_pipeline()
         pipeline.handle_disable_intent_spec(Message(
             SpecMessage.INTENT_DISABLE,
-            {"skill_id": "music.skill", "intent_name": "play_music", "lang": "en-US"},
+            {"skill_id": "music.skill", "intent_name": "play_music.intent"},
             {"skill_id": "music.skill"}))
-
-        msg_default = Message("recognizer_loop:utterance", {}, {})
-        msg_sat1 = Message("recognizer_loop:utterance", {}, session_ctx("sat-1"))
-
-        self.assertIsNone(pipeline.calc_intent(["play music"], "en-US", msg_default))
-        self.assertIsNotNone(pipeline.calc_intent(["play music"], "en-US", msg_sat1))
-        pipeline.shutdown()
+        self.assertFalse(self._matches(pipeline, {}))
 
     def test_disable_noop_for_unregistered_and_idempotent(self):
         """Disabling a never-registered name is a no-op (nothing is added

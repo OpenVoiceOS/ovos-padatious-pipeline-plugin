@@ -87,6 +87,13 @@ The plugin subscribes to and emits the following events on the OVOS messagebus.
 | `intent.service.padatious.manifest.get` | `handle_padatious_manifest` | Return a list of all registered intent names. |
 | `intent.service.padatious.entities.manifest.get` | `handle_entity_manifest` | Return a list of all registered entity definitions. |
 | `mycroft.skills.train` | `train` | Trigger training of all pending intents (asynchronous - see below). |
+| `ovos.intent.register.template` | `handle_register_template` | Register an intent (OVOS-INTENT-4 §6). |
+| `ovos.entity.register` | `handle_register_entity_spec` | Register an entity (OVOS-INTENT-4 §7). |
+| `ovos.intent.deregister` | `handle_deregister_intent_spec` | Remove an intent. |
+| `ovos.entity.deregister` | `handle_deregister_entity_spec` | Remove an entity. |
+| `ovos.skill.deregister` | `handle_deregister_skill_spec` | Remove all intents and entities of a skill. |
+| `ovos.intent.disable` | `handle_disable_intent_spec` | Stop an intent from matching and keep its registration (see below). |
+| `ovos.intent.enable` | `handle_enable_intent_spec` | Make a disabled intent match again. |
 
 ### Emitted (outgoing)
 
@@ -96,6 +103,32 @@ The plugin subscribes to and emits the following events on the OVOS messagebus.
 | `intent.service.padatious.reply` | In response to `intent.service.padatious.get`. |
 | `intent.service.padatious.manifest` | In response to `intent.service.padatious.manifest.get`. |
 | `intent.service.padatious.entities.manifest` | In response to `intent.service.padatious.entities.manifest.get`. |
+
+### Disable and enable an intent
+
+The data of `ovos.intent.disable` and `ovos.intent.enable` needs `skill_id` (the
+skill that owns the intent) and `intent_name` (without the `skill_id:` prefix).
+The session in the context sets the scope. The `default` session is the local
+device. A named session belongs to one client, for example a satellite.
+
+| Context of the disable | The intent stops matching |
+|---|---|
+| no session, or `{"session": {"session_id": "default"}}` | in every session, satellites included |
+| `{"session": {"session_id": "kitchen"}}` | in the session `kitchen` only |
+
+**Skills of `ovos-workshop`:** the plugin cannot keep the scope for them. A
+loaded `ovos-workshop` skill that has an intent with this `intent_name` removes
+it on any disable, also when `skill_id` names another skill. The intent then
+stops in every session, until an enable under any session restores it.
+
+`kitchen` stands for the `session_id` in the context of a message that the
+client sent.
+
+An enable cancels only a disable that was sent under the same session. A second
+registration keeps the intent disabled. The removal of the intent or of its
+skill clears the disabled state in all sessions. A disable for an intent that is
+not registered has no effect. The plugin ignores `lang` and sends no reply. The
+manifest messages also list disabled intents.
 
 ## Training Is Asynchronous
 
