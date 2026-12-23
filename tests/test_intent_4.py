@@ -20,6 +20,7 @@ addition to* the legacy ``padatious:register_intent`` family. These tests
 verify the spec payloads land in the same internal container.
 
 """
+from threading import Thread
 from unittest import TestCase, mock
 
 from ovos_bus_client.message import Message
@@ -282,6 +283,55 @@ class TestIntent4Registration(TestCase):
             self._toggle_msg(SpecMessage.INTENT_DEREGISTER, context))
         pipeline.handle_disable_intent_spec(
             self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        self.assertEqual(pipeline._disabled_intents, set())
+
+    def test_registration_keeps_the_disable(self):
+        """OVOS-INTENT-4 §8.1: a replacement preserves the disabled state."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, {"skill_id": "music.skill"}))
+        pipeline.handle_register_template(
+            template_msg("music.skill", "play_music", ["play music", "start music"]))
+        pipeline.wait_until_trained(timeout=10.0)
+        self.assertFalse(self._matches(pipeline, {}))
+
+    def test_deregistration_keeps_the_disable_of_other_intents(self):
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        pipeline.handle_register_template(
+            template_msg("music.skill", "stop_music", ["stop music"]))
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        pipeline.handle_deregister_intent_spec(Message(
+            SpecMessage.INTENT_DEREGISTER,
+            {"skill_id": "music.skill", "intent_name": "stop_music"}, context))
+        self.assertFalse(self._matches(pipeline, {}))
+
+    def test_deregistration_during_a_disable_leaves_no_disabled_state(self):
+        """Bus handlers run concurrently. A deregistration that starts after
+        the disable found the intent must still reset the state (§8.1)."""
+        pipeline = self._trained_pipeline()
+        context = {"skill_id": "music.skill"}
+        threads = []
+
+        class Registered(list):
+            def __contains__(self, name):
+                found = super().__contains__(name)
+                if not threads:
+                    threads.append(Thread(
+                        target=pipeline.handle_deregister_intent_spec,
+                        args=(Message(SpecMessage.INTENT_DEREGISTER,
+                                      {"skill_id": "music.skill",
+                                       "intent_name": "play_music"}, context),)))
+                    threads[0].start()
+                    threads[0].join(0.5)
+                return found
+
+        pipeline.registered_intents = Registered(pipeline.registered_intents)
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, context))
+        threads[0].join(10)
+        self.assertEqual(pipeline.registered_intents, [])
         self.assertEqual(pipeline._disabled_intents, set())
 
     def test_legacy_detach_intent_resets_the_disable(self):

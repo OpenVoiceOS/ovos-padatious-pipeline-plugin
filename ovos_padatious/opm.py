@@ -481,6 +481,7 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         # pairs of the default session, which every session inherits
         # (§11.2), and those of the requesting message's session.
         self._disabled_intents = set()
+        self._disabled_intents_lock = Lock()
 
         # OVOS-CONTEXT-1 §6/§6.1 requires_context / excludes_context gating.
         # Registration MAY carry these declarations; they are stored per
@@ -1019,9 +1020,12 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
                                     self.containers[lang].remove_intent(intent_name)
                             except Exception as e:
                                 LOG.error(f"Failed to remove intent {intent_name} for skill {skill_id}: {str(e)}")
-        # OVOS-INTENT-4 §8.1: a deregistration resets the disabled state
-        self._disabled_intents -= {pair for pair in self._disabled_intents.copy()
-                                   if pair[1] == intent_name}
+        # OVOS-INTENT-4 §8.1: a deregistration resets the disabled state. The
+        # lock pairs with handle_disable_intent_spec: a disable cannot add a
+        # pair between the removal from registered_intents and this cleanup.
+        with self._disabled_intents_lock:
+            self._disabled_intents -= {pair for pair in self._disabled_intents
+                                       if pair[1] == intent_name}
 
     def handle_detach_intent(self, message):
         """Messagebus handler for detaching padatious intent.
@@ -1271,8 +1275,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         it cannot be told from the payload alone (samples read from a file).
 
         Everything else a registration carries (context gates, slot types,
-        slot blacklists, the retained definition) is stored by
-        ``register_intent`` before this is consulted, on every copy.
+        slot blacklists) is stored by ``register_intent`` before this is
+        consulted, on every copy.
         """
         samples = message.data.get('samples')
         if not samples:
@@ -1544,11 +1548,12 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         """
         session_id = SessionManager.get(message).session_id
         for full in self._spec_target_intent_names(message):
-            if full not in self.registered_intents:
-                LOG.warning(f"[{SpecMessage.INTENT_DISABLE}] no registered "
-                            f"intent {full}; nothing to disable")
-                continue
-            self._disabled_intents.add((session_id, full))  # no-op if already disabled
+            with self._disabled_intents_lock:
+                if full in self.registered_intents:
+                    self._disabled_intents.add((session_id, full))  # no-op if already disabled
+                    continue
+            LOG.warning(f"[{SpecMessage.INTENT_DISABLE}] no registered "
+                        f"intent {full}; nothing to disable")
         _calc_padatious_intent.cache_clear()
 
     def handle_enable_intent_spec(self, message):
@@ -1559,7 +1564,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         """
         session_id = SessionManager.get(message).session_id
         for full in self._spec_target_intent_names(message):
-            self._disabled_intents.discard((session_id, full))  # no-op if not disabled
+            with self._disabled_intents_lock:
+                self._disabled_intents.discard((session_id, full))  # no-op if not disabled
         _calc_padatious_intent.cache_clear()
 
     def calc_intent(self, utterances: Union[str, List[str]], lang: Optional[str] = None,
