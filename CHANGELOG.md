@@ -1,8 +1,8 @@
 # Changelog
 
-## [2.3.6a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.6a1) (2026-12-23)
+## [2.3.6a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.6a2) (2026-12-23)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.5a1...2.3.6a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.5a1...2.3.6a2)
 
 **Merged pull requests:**
 
