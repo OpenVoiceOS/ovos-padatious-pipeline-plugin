@@ -1882,6 +1882,7 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         self.bus.remove('intent.service.padatious.get', self.handle_get_padatious)
         self.bus.remove('intent.service.padatious.manifest.get', self.handle_padatious_manifest)
         self.bus.remove('intent.service.padatious.entities.manifest.get', self.handle_entity_manifest)
+        self.bus.remove('mycroft.skills.train', self.train)
         self.bus.remove('detach_intent', self.handle_detach_intent)
         self.bus.remove('detach_skill', self.handle_detach_skill)
         self.bus.remove(SpecMessage.INTENT_REGISTER_TEMPLATE, self.handle_register_template)
