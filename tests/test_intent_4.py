@@ -22,6 +22,7 @@ verify the spec payloads land in the same internal container.
 """
 from unittest import TestCase, mock
 
+import pytest
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import Session
 from ovos_spec_tools import SpecMessage
@@ -216,26 +217,66 @@ class TestIntent4Registration(TestCase):
         self.assertIsNotNone(pipeline.calc_intent(["play music"], "en-US", msg_sat1))
         pipeline.shutdown()
 
-    def test_disable_on_default_session_suppresses_only_default(self):
-        """A disable issued with no explicit session context (default
-        session) must not suppress a named satellite session."""
+    def _trained_pipeline(self):
         pipeline = PadatiousPipeline(mock.Mock(), config={"instant_train": True})
+        self.addCleanup(pipeline.shutdown)
         pipeline.first_train.set()
         pipeline.handle_register_template(
             template_msg("music.skill", "play_music", ["play music"]))
         pipeline.wait_until_trained(timeout=10.0)
+        return pipeline
 
-        pipeline.handle_disable_intent_spec(Message(
-            SpecMessage.INTENT_DISABLE,
-            {"skill_id": "music.skill", "intent_name": "play_music", "lang": "en-US"},
-            {"skill_id": "music.skill"}))
+    @staticmethod
+    def _toggle_msg(topic, context):
+        return Message(topic, {"skill_id": "music.skill",
+                               "intent_name": "play_music", "lang": "en-US"},
+                       context)
 
-        msg_default = Message("recognizer_loop:utterance", {}, {})
-        msg_sat1 = Message("recognizer_loop:utterance", {}, session_ctx("sat-1"))
+    @staticmethod
+    def _matches(pipeline, context):
+        msg = Message("recognizer_loop:utterance", {}, context)
+        return pipeline.calc_intent(["play music"], "en-US", msg) is not None
 
-        self.assertIsNone(pipeline.calc_intent(["play music"], "en-US", msg_default))
-        self.assertIsNotNone(pipeline.calc_intent(["play music"], "en-US", msg_sat1))
-        pipeline.shutdown()
+    @pytest.mark.xfail(strict=True, raises=AssertionError,
+                       reason="ovos-padatious-pipeline-plugin#219")
+    def test_disable_on_default_session_is_device_wide(self):
+        """OVOS-INTENT-4 §8.5: every session inherits the default
+        registration, so a disable under the default session reaches them."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, {"skill_id": "music.skill"}))
+        self.assertFalse(self._matches(pipeline, {}))
+        self.assertFalse(self._matches(pipeline, session_ctx("sat-1")))
+
+        pipeline.handle_enable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_ENABLE, {"skill_id": "music.skill"}))
+        self.assertTrue(self._matches(pipeline, {}))
+        self.assertTrue(self._matches(pipeline, session_ctx("sat-1")))
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError,
+                       reason="ovos-padatious-pipeline-plugin#219")
+    def test_enable_on_named_session_keeps_the_default_disable(self):
+        """OVOS-INTENT-4 §8.5: enable re-arms what a disable on the same
+        session suppressed, not what the default session suppressed."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE, {"skill_id": "music.skill"}))
+        pipeline.handle_enable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_ENABLE,
+                             session_ctx("sat-1", "music.skill")))
+        self.assertFalse(self._matches(pipeline, session_ctx("sat-1")))
+
+    def test_enable_on_default_session_keeps_the_named_disable(self):
+        """OVOS-INTENT-4 §8.5: a disable under a named session ends only with
+        an enable under that session."""
+        pipeline = self._trained_pipeline()
+        pipeline.handle_disable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_DISABLE,
+                             session_ctx("sat-1", "music.skill")))
+        pipeline.handle_enable_intent_spec(
+            self._toggle_msg(SpecMessage.INTENT_ENABLE, {"skill_id": "music.skill"}))
+        self.assertFalse(self._matches(pipeline, session_ctx("sat-1")))
+        self.assertTrue(self._matches(pipeline, {}))
 
     def test_disable_noop_for_unregistered_and_idempotent(self):
         """Disabling a never-registered name is a no-op (nothing is added
