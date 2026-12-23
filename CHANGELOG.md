@@ -1,8 +1,20 @@
 # Changelog
 
+## [2.3.7a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.7a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.6a2...2.3.7a1)
+
+**Merged pull requests:**
+
+- fix: drop the unused langcodes dependency [\#210](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/210) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [2.3.6a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.6a2) (2026-12-23)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.5a1...2.3.6a2)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.6a1...2.3.6a2)
+
+## [2.3.6a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.6a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.5a1...2.3.6a1)
 
 **Merged pull requests:**
 
@@ -344,10 +356,6 @@
 ## [2.0.4a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.4a2) (2026-08-14)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.4a1...2.0.4a2)
-
-**Merged pull requests:**
-
-- docs: add prerelease-quirks changelog since 1.4.3 [\#101](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/101) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [2.0.4a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.4a1) (2026-08-14)
 
