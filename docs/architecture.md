@@ -132,6 +132,7 @@ Maps tokens to fixed indices for the neural network input vector. Backed by a pe
     {<entity_name>}.intent.net / .intent.ids / .intent.seen
     {<entity_name>}.samples         # the entity's values, for exact matches
     padaos-patterns.json            # regex source of each template line
+    padaos-patterns.json.lock       # empty; a save holds its lock
     .staging-<random>/              # a save in progress
 ```
 
@@ -168,7 +169,8 @@ an hour). When the entries of all marked directories together are larger than
 steps run under the commit lock (`cache_store._commit_guard`), and a model
 whose hash changed since the listing is skipped, so pruning never removes a
 network that a commit moves in. Only entry files count toward the limit:
-staging directories, `padaos-patterns.json` and `.commit.lock` do not. A save
+staging directories, `padaos-patterns.json`, its `.lock` file and
+`.commit.lock` do not. A save
 never recreates a cache directory that is gone.
 
 ---
