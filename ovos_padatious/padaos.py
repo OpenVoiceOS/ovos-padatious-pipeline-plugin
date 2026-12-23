@@ -32,6 +32,10 @@ PADAOS_ENTITY_INLINE_CAP = 64
 #: entity is too large; logged as a warning naming the offender.
 SLOW_COMPILE_WARN_SECONDS = 1.0
 
+#: A save waits this long for the file lock of another process, then saves
+#: without it: a stopped holder must not stop intent matching here.
+SAVE_LOCK_WAIT_SECONDS = 2.0
+
 
 class _LineAlternationCapExceeded(Exception):
     """Raised by ``_cap_line_alternations`` when a literal intent-line
@@ -149,21 +153,37 @@ def _save_guard(path: str) -> Iterator[None]:
     Between threads of one process (``_save_lock``) and, on POSIX, between
     processes (an exclusive ``flock`` on ``<path>.lock``; each save replaces
     the cache file itself, so a lock on that file would not hold). Where the
-    lock file cannot be locked, as on some network filesystems, the block
-    still runs: a lost line costs less than no cache.
+    lock file cannot be locked, or another process holds it for more than
+    ``SAVE_LOCK_WAIT_SECONDS``, the block still runs: a lost line costs less
+    than no cache. On some network mounts the lock holds within one host only.
     """
     with _save_lock:
         lock_file = None
         try:
             lock_file = open(f"{path}.lock", "a")
             if fcntl is not None:
-                fcntl.flock(lock_file, fcntl.LOCK_EX)
+                deadline = time.monotonic() + SAVE_LOCK_WAIT_SECONDS
+                while True:
+                    try:
+                        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
         except OSError as e:
             LOG.debug(f"padaos pattern cache {path} saved without a file lock: {e}")
         try:
             yield
         finally:
             if lock_file is not None:
+                # a forked child can hold a copy of the descriptor, and the
+                # lock would outlive the close
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(lock_file, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
                 lock_file.close()
 
 

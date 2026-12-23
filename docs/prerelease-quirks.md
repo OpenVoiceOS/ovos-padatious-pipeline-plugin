@@ -4,7 +4,7 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
-## After 2.3.4a1 — concurrent saves of a padaos pattern cache keep every line
+## After 2.3.7a1 — concurrent saves of a padaos pattern cache keep every line
 
 Two processes or threads that save `padaos-patterns.json` at the same moment
 keep each other's lines. A save holds an exclusive lock on
@@ -14,7 +14,9 @@ Before, a save could overwrite the lines of a save that ran at the same time,
 and the next start rewrote them.
 
 On a system without `flock` (Windows) the lock covers only the threads of one
-process. A cache that cannot be locked is still saved.
+process. A cache that cannot be locked is still saved. A save waits 2 seconds
+for the lock of another process, then saves without it, and a line of the other
+save can be lost.
 
 ## After 2.3.4a1 — a changed intent refreshes the models of the others
 

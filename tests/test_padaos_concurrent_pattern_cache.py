@@ -74,6 +74,20 @@ class TestConcurrentPatternCacheSaves(unittest.TestCase):
             self.save_from_threads()
         self.assert_no_line_lost()
 
+    @unittest.skipIf(padaos.fcntl is None, "no flock on this system")
+    def test_a_lock_that_is_held_does_not_stop_the_compile(self):
+        container = padaos.IntentContainer(pattern_cache=self.path)
+        container.add_intent("play", ["start {query}"])
+        with open(f"{self.path}.lock", "a") as holder:
+            padaos.fcntl.flock(holder, padaos.fcntl.LOCK_EX)
+            compiling = threading.Thread(target=container.compile, daemon=True)
+            compiling.start()
+            compiling.join(timeout=30)
+            stuck = compiling.is_alive()
+        compiling.join()
+        self.assertFalse(stuck)
+        self.assertIn("start {query}", padaos._PatternCache(self.path)._load())
+
     def test_a_cache_that_cannot_be_locked_is_still_saved(self):
         os.mkdir(f"{self.path}.lock")  # opening it for writing raises OSError
         container = padaos.IntentContainer(pattern_cache=self.path)
