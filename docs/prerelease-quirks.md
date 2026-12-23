@@ -4,6 +4,20 @@ This page tracks user-visible behavior changes since the last stable release,
 `1.4.3`. Newest first. Package name on PyPI is `ovos-padatious`; this repo is
 `ovos-padatious-pipeline-plugin`. Resets to empty at the next stable release.
 
+## After 2.3.9a1 — a slot blacklist line counts in the normalized form
+
+A skill can list words that must not fill a slot
+([Slot Blacklists](ovos_pipeline.md#slot-blacklists)). In 2.3.9a1 and older,
+`cast_to_ascii` changed `ça` to `ca`, but the line of the skill was still `ça`.
+The two did not match, and the skill got `ca` as a value. `stem` had the same
+effect, and so had punctuation in a line.
+
+In later versions the line `ça` also excludes `ca`, with `stem` the line
+`others` excludes `other`, and the line `Ten...` excludes `ten`. The skill gets
+no value for the slot.
+
+Python 3.11 is the oldest supported version.
+
 ## After 2.3.7a1 — concurrent saves of a padaos pattern cache keep every line
 
 Two processes or threads that save `padaos-patterns.json` at the same moment

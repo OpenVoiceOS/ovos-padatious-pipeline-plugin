@@ -71,6 +71,46 @@ The actual cache path is modified automatically based on active options:
 
 This allows switching between configurations without invalidating unrelated caches.
 
+## Slot Blacklists
+
+A skill can list values that must not fill a slot, for example pronouns. Make
+one file for each language. The file has the name of the slot, and each line is
+one value. For the slot `{word}`:
+
+```
+locale/en-US/word.blacklist     locale/ca-ES/word.blacklist
+it                              això
+that                            allò
+```
+
+`ovos-workshop` 9.5.2a1 or later reads the files and sends the lines to the
+engine with each intent that has the slot. When the utterance puts an excluded
+value in the slot, the intent still matches, but the slot is not in the message.
+The handler must accept a missing slot:
+
+```python
+word = message.data.get("word")
+if not word:
+    word = self.get_response("which_word")
+```
+
+With the template `spell {word}`, the message for `spell it` has no `word`, and
+the message for `spell the it crowd` has the `word` `the it crowd`. A test can
+send both and read the message of the intent.
+
+An earlier turn can store a value for the slot in the session context. The
+handler then gets that value for `spell it`. The blacklist does not apply to it.
+
+- The whole value must equal a line. The line `it` excludes `it`, but not
+  `the it crowd`.
+- Letter case and punctuation do not count. The line `It.` excludes the spoken
+  value `it`.
+- `cast_to_ascii` and `stem` change the value: with `cast_to_ascii`, `això`
+  becomes `aixo`. The line `això` excludes that form too.
+- In version 2.3.9a1 and older, a line with punctuation does not work, and a
+  line does not exclude the form that `cast_to_ascii` or `stem` makes.
+- Without `cast_to_ascii`, accents count: the line `où` does not exclude `ou`.
+
 ## Messagebus Events
 
 The plugin subscribes to and emits the following events on the OVOS messagebus.

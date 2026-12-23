@@ -49,6 +49,7 @@ from ovos_spec_tools import (REGISTERED_TYPES, MalformedTypedSlots,
                              declared_slot_types,
                              drop_unregistered_typed_slots,
                              validate_typed_slots)
+from ovos_spec_tools.resources import normalize_for_match
 from ovos_utils import flatten_list
 from ovos_utils.fakebus import FakeBus
 from ovos_utils.list_utils import deduplicate_list
@@ -1777,14 +1778,20 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         matches = dict(intent.matches or {})
 
         # INTENT-2 §4.3: unresolve blacklisted slot values. The blacklist
-        # matches by WHOLE-VALUE equality (normalized): a bare anaphoric
-        # "it" is dropped, but a multi-word value that merely contains a
-        # blacklisted word ("the it crowd", "her majesty") is a legitimate
-        # binding and must survive.
+        # matches by WHOLE-VALUE equality: a bare anaphoric "it" is dropped,
+        # but a multi-word value that merely contains a blacklisted word
+        # ("the it crowd", "her majesty") is a legitimate binding and must
+        # survive. The bound value comes from a normalized utterance, so a line
+        # also counts in that form (cast_to_ascii and stem included).
+        # Punctuation is part of no word and counts on neither side.
+        def words(text: str) -> List[str]:
+            return normalize_for_match(text, strip_diacritics=False).split()
+
         for slot, values in self._intent_slot_blacklists.get((lang, intent.name), {}).items():
             bound = matches.get(slot)
             if bound is not None and any(
-                    v.lower().split() == bound.lower().split() for v in values):
+                    words(line) == words(bound)
+                    for line in (*values, *self._normalize_for_match(values, lang))):
                 LOG.debug(f"Padatious slot '{slot}'='{bound}' blacklisted "
                           f"(INTENT-2 §4.3): treating as unresolved")
                 matches.pop(slot, None)
