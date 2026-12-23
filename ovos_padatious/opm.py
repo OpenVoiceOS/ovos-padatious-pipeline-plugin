@@ -475,22 +475,19 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
 
         # OVOS-INTENT-4 §8.5 enable/disable: disable is session-scoped
         # (§11.3) and never touches the shared padatious container, which
-        # has no per-session notion of registration. _intent_definitions
-        # retains the register Message of every registered intent (full
-        # name -> Message), used to answer §8 introspection queries.
+        # has no per-session notion of registration.
         # _disabled_intents holds the runtime gate as a set of
         # (session_id, full_intent_name) pairs; calc_intent folds in the
         # pairs of the default session, which every session inherits
         # (§11.2), and those of the requesting message's session.
-        self._intent_definitions = {}
         self._disabled_intents = set()
 
         # OVOS-CONTEXT-1 §6/§6.1 requires_context / excludes_context gating.
         # Registration MAY carry these declarations; they are stored per
         # registered intent (keyed by the internal ``<skill_id>:<name>``) and
         # evaluated at match time via the shared ``gate_satisfied`` helper.
-        # Retained across the disable/enable lifecycle (mirrors
-        # _intent_definitions); dropped only on deregister.
+        # Retained across the disable/enable lifecycle; dropped only on
+        # deregister.
         self._intent_context_gates = {}
 
         # OVOS-CONTEXT-1 §7 uniform slot fill: the declared template slots of
@@ -1022,6 +1019,9 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
                                     self.containers[lang].remove_intent(intent_name)
                             except Exception as e:
                                 LOG.error(f"Failed to remove intent {intent_name} for skill {skill_id}: {str(e)}")
+        # OVOS-INTENT-4 §8.1: a deregistration resets the disabled state
+        self._disabled_intents -= {pair for pair in self._disabled_intents.copy()
+                                   if pair[1] == intent_name}
 
     def handle_detach_intent(self, message):
         """Messagebus handler for detaching padatious intent.
@@ -1135,9 +1135,6 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
 
         if message.data['name'] not in self._skill2intent[skill_id]:
             self._skill2intent[skill_id].append(message.data['name'])
-        # retain the registration so an INTENT-4 enable (§8.5) can re-train
-        # the intent after a disable detached it
-        self._intent_definitions[message.data['name']] = message
 
         # OVOS-CONTEXT-1 §6: retain any requires/excludes gating declarations
         # keyed by the internal intent name. Only stored when present so
@@ -1467,13 +1464,13 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             LOG.debug(f"cross-skill control: source={source_id!r} "
                       f"target={skill_id!r} (OVOS-INTENT-4 §3.2)")
         full = intent_name if intent_name.startswith(f"{skill_id}:") else f"{skill_id}:{intent_name}"
-        return [full]
+        # registration folds the legacy ``.intent`` suffix the same way
+        return [_dealias_intent_name(full)]
 
     def handle_deregister_intent_spec(self, message):
         """Consume ``ovos.intent.deregister`` (OVOS-INTENT-4 §8.2)."""
         for full in self._spec_intent_names(message):
             self.__detach_intent(full)
-            self._disabled_intents = {p for p in self._disabled_intents if p[1] != full}
             self._intent_context_gates.pop(full, None)
             # deregister targets every configured language, so drop the
             # (lang, name) keyed entries for each of them
@@ -1513,7 +1510,6 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             return
         for full in list(self._skill2intent.get(skill_id, [])):
             self.__detach_intent(full)
-            self._disabled_intents = {p for p in self._disabled_intents if p[1] != full}
             self._intent_context_gates.pop(full, None)
             # deregister targets every configured language, so drop the
             # (lang, name) keyed entries for each of them
@@ -1548,9 +1544,9 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         """
         session_id = SessionManager.get(message).session_id
         for full in self._spec_target_intent_names(message):
-            if full not in self._intent_definitions:
+            if full not in self.registered_intents:
                 LOG.warning(f"[{SpecMessage.INTENT_DISABLE}] no registered "
-                            f"definition for {full}; nothing to disable")
+                            f"intent {full}; nothing to disable")
                 continue
             self._disabled_intents.add((session_id, full))  # no-op if already disabled
         _calc_padatious_intent.cache_clear()
@@ -1598,7 +1594,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         # by (session_id, full_name), not compile products. The pairs of the
         # default session reach every session, which inherits its
         # registrations (§11.2); a named session's pairs stay its own.
-        disabled_here = frozenset(full for (sid, full) in self._disabled_intents
+        # copy() is atomic: a bus thread can add a pair during a match.
+        disabled_here = frozenset(full for (sid, full) in self._disabled_intents.copy()
                                    if sid in (DEFAULT_SESSION_ID, sess.session_id))
         blacklisted_intents = frozenset(sess.blacklisted_intents or []) | disabled_here
         blacklisted_skills = frozenset(sess.blacklisted_skills or [])
