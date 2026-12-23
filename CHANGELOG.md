@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.3.6a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.6a2) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.5a1...2.3.6a2)
+
+**Merged pull requests:**
+
+- test: ask for a decision about TRAINING\_FORMAT when the models change [\#209](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/209) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+- fix: a changed intent refreshes the models that other intents made stale [\#206](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/206) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [2.3.5a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.5a1) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.4a1...2.3.5a1)
+
+**Merged pull requests:**
+
+- ci: publish the alpha when a fork pull request is merged [\#207](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/207) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+- fix: the trained-model cache is atomic and bounded, and an upgrade retrains nothing [\#202](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/202) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [2.3.4a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.4a1) (2026-12-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.3a2...2.3.4a1)
@@ -298,7 +316,6 @@
 **Merged pull requests:**
 
 - docs: add AGENTS.md with the conventions for coding agents [\#110](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/110) ([JarbasAl](https://github.com/JarbasAl))
-- fix: tolerate malformed templates during intent registration [\#94](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/94) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [2.0.7a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.7a1) (2026-08-15)
 
@@ -336,25 +353,13 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.3a1...2.0.4a1)
 
-**Merged pull requests:**
-
-- fix: tokenize\(\) splits underscore/digit slot names, breaking §5.4 hint guarantee [\#99](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/99) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [2.0.3a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.3a1) (2026-08-13)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.2a1...2.0.3a1)
 
-**Merged pull requests:**
-
-- fix: entity value sets bias confidence instead of closing the vocabulary [\#97](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/97) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [2.0.2a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.2a1) (2026-08-13)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.1a2...2.0.2a1)
-
-**Merged pull requests:**
-
-- fix: collapse munged entity names so file-registered slots actually constrain [\#95](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/95) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [2.0.1a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.1a2) (2026-07-31)
 

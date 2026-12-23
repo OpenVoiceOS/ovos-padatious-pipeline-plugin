@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import functools
-import re
 import unicodedata
 
 from ovos_utils import flatten_list
@@ -21,7 +20,7 @@ from ovos_utils.log import LOG, log_deprecation
 from ovos_spec_tools import expand as expand_template
 from ovos_spec_tools.expansion import MalformedTemplate
 
-from xxhash import xxh32
+from xxhash import xxh32, xxh64_intdigest
 from ovos_padatious.bracket_expansion import SentenceTreeParser
 from ovos_padatious.version import VERSION_MAJOR
 
@@ -42,21 +41,30 @@ def lines_hash(lines):
     return xxh32("".join(sorted(lines)).encode()).digest()
 
 
+def registration_id(name: str, hsh: bytes) -> int:
+    """Identify the lines that ``name`` is registered with, given their lines_hash."""
+    return xxh64_intdigest(name.encode() + b'\0' + hsh)
+
+
 @functools.lru_cache(maxsize=1)
 def _combining_marks():
-    """One character class of every combining mark (Unicode category M*)
-    across the full Unicode range, built once: historic scripts and the
-    combiners used with emoji modifiers live outside the Basic Multilingual
-    Plane."""
-    marks = ''.join(chr(c) for c in range(0x110000)
-                    if unicodedata.category(chr(c)).startswith('M'))
-    return re.compile('[' + re.escape(marks) + ']')
+    """Every combining mark (Unicode category M*) across the full Unicode
+    range, built once: historic scripts and the combiners used with emoji
+    modifiers live outside the Basic Multilingual Plane.
+
+    A set, not a regex character class: ``re`` scans a class of ~2,500
+    escaped literals once per character of the subject, which made this
+    check cost 25 ms per 200-line intent on every registration."""
+    return frozenset(chr(c) for c in range(0x110000)
+                     if unicodedata.category(chr(c)).startswith('M'))
 
 
 def has_combining_marks(lines):
     """Whether any of *lines* holds a combining mark, i.e. tokenizes
     differently since marks stay inside their word (see tokenize)."""
-    return _combining_marks().search(''.join(lines)) is not None
+    text = ''.join(lines)
+    # no ASCII character is a combining mark
+    return not text.isascii() and not _combining_marks().isdisjoint(text)
 
 
 def tokenize(sentence):

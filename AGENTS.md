@@ -91,6 +91,11 @@ file if it does not exist yet), newest entry first.
   trained model as a `.samples` sidecar. The cache hash is salted with
   `"format2"` (`ovos_padatious/training_manager.py`) so caches written
   before the sidecar existed retrain instead of loading half-populated.
+  When a change makes cached models wrong, raise `TRAINING_FORMAT` in that
+  file: every device then trains all its models again, which can take many
+  minutes on a Raspberry Pi. The package version is not part of the hash.
+  `tests/test_training_format.py` fails when the trained models change, so
+  that this decision is not forgotten.
   Raising the cap makes large entities (~2000 values) train for minutes
   instead of seconds and does not improve matching of listed values.
 - `IntentContainer` defaults its `cache_dir` to

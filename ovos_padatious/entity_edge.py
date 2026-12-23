@@ -41,6 +41,11 @@ class EntityEdge:
         self.dir = direction
         self.net = None
 
+    @property
+    def key(self) -> str:
+        """Names this network within its intent, and its files."""
+        return self.token + '.' + {-1: 'l', +1: 'r'}[self.dir]
+
     def get_end(self, sent: List[str]) -> int:
         """Returns the end position based on the direction."""
         return len(sent) if self.dir > 0 else -1
@@ -115,13 +120,8 @@ class EntityEdge:
             raise FileNotFoundError(str(prefix + '.net'))
         self.ids.load(prefix)
 
-    def train(self, train_data: Any) -> None:
-        """
-        Trains the neural network with the provided training data.
-
-        Args:
-            train_data (Any): The training data containing sentences.
-        """
+    def learn_words(self, train_data: Any) -> None:
+        """Gives the network one input per word on this side of the slot in the intent's own lines."""
         for sent in train_data.my_sents(self.intent_name):
             if self.token in sent:
                 for i in range(sent.index(self.token) + self.dir,
@@ -129,6 +129,14 @@ class EntityEdge:
                     if sent[i][0] != '{':
                         self.ids.add_token(sent[i])
 
+    def train(self, train_data: Any) -> None:
+        """
+        Trains the neural network with the provided training data.
+
+        Args:
+            train_data (Any): The training data containing sentences.
+        """
+        self.learn_words(train_data)
         inputs, outputs = [], []
 
         def pollute(sent: List[str], i: int, out_val: float) -> None:
@@ -153,7 +161,17 @@ class EntityEdge:
                         pollute(sent, i, 1.0)
 
         add_sents(train_data.my_sents(self.intent_name), lambda x: float(x == self.token))
-        add_sents(train_data.other_sents(self.intent_name), lambda x: 0.0)
+        # resolve_conflicts() drops a repeated row; here nearly all repeat, and vectorize() is slow
+        rows = set()
+        for sent in train_data.other_sents(self.intent_name):
+            end = self.get_end(sent)
+            known = [(j, self.ids.adj_token(token)) for j, token in enumerate(sent) if token in self.ids]
+            for i in range(len(sent)):
+                row = (end - i, *((j - i, word) for j, word in known if (j - i) * self.dir > 0))
+                if row not in rows:
+                    rows.add(row)
+                    inputs.append(self.vectorize(sent, i))
+                    outputs.append([0.0])
         inputs, outputs = resolve_conflicts(inputs, outputs)
 
         data = fann.training_data()

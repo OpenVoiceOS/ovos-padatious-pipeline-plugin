@@ -12,15 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from functools import partial
-from os.path import join, isfile, splitext
-from typing import List, Type, Union
+from os import replace
+from os.path import join, isfile
+from threading import Lock
+from typing import Callable, Dict, List, Type, Union
 
 from ovos_utils.log import LOG
 
-import ovos_padatious
+from ovos_padatious.cache_store import commit_entry, staging_directory, touch_entry
+from ovos_padatious.negatives import Negatives
 from ovos_padatious.trainable import Trainable
 from ovos_padatious.train_data import TrainData
-from ovos_padatious.util import has_combining_marks, lines_hash
+from ovos_padatious.util import has_combining_marks, lines_hash, registration_id
+
+
+#: Part of the hash of every cached model: another value retrains them all.
+#: Raise it by hand, only when the training or the saved files change so that a
+#: cached model is no longer good. The package version is not part of the hash.
+#: "2.3" is what releases 2.3.x put there, so their caches stay valid.
+TRAINING_FORMAT = "2.3"
 
 
 def _train_and_save(obj: Trainable, cache: str, data: TrainData, print_updates: bool) -> None:
@@ -34,7 +44,11 @@ def _train_and_save(obj: Trainable, cache: str, data: TrainData, print_updates: 
         print_updates (bool): Whether to print updates during training.
     """
     obj.train(data)
-    obj.save(cache)
+    # saved beside the cache and moved in with the hash last, so a process
+    # killed mid-save never leaves a hash that names half-written networks
+    with staging_directory(cache) as staging:
+        obj.save(staging)
+        commit_entry(staging, cache, obj.name)
     if print_updates:
         LOG.debug(f'Saving {obj.name} to cache ({cache})')
 
@@ -61,6 +75,11 @@ class TrainingManager:
         self.objects: List[Trainable] = []
         self.objects_to_train: List[Trainable] = []
         self.train_data = TrainData()
+        #: name -> registration_id of the lines in train_data
+        self.registered: Dict[str, int] = {}
+        # train_data, registered and objects_to_train change together: a pass
+        # that copied only some of them would record lines it did not train on
+        self._lines_lock = Lock()
 
     def add(self, name: str, lines: List[str], reload_cache: bool = False, must_train: bool = True) -> bool:
         """
@@ -96,8 +115,11 @@ class TrainingManager:
         # drain of ~128 registrations left the previous, perfectly good
         # generation of intents unservable for minutes while the batch
         # compiled.
-        self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
-        self.train_data.remove_lines(name)
+        # The lines stay in the training data until the ones of this
+        # registration replace them, for a pass that starts in between.
+
+        def _unqueue() -> None:
+            self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
 
         def _replace_live_object(new_obj) -> None:
             self.objects = [i for i in self.objects if i.name != name]
@@ -105,6 +127,10 @@ class TrainingManager:
 
         if not must_train:
             LOG.debug(f"Loading {name} from intent cache")
+            with self._lines_lock:
+                _unqueue()
+                self.train_data.remove_lines(name)
+                self.registered.pop(name, None)
             _replace_live_object(self.cls.from_file(name=name, folder=self.cache))
             return False
         # general case: load resource (entity or intent) to training queue
@@ -112,11 +138,10 @@ class TrainingManager:
         else:
             hash_fn = join(self.cache, name + '.hash')
             old_hsh = None
-            min_ver = splitext(ovos_padatious.__version__)[0]
             # cache format 2: entities persist their value set in a .samples
             # sidecar for the exact-match path; salting the hash retrains
             # pre-sidecar caches once so the sidecar exists everywhere
-            salt = [min_ver, "format2"]
+            salt = [TRAINING_FORMAT, "format2"]
             if has_combining_marks(lines):
                 # tokenize() keeps a combining mark inside its word since
                 # #178; a network trained on the old split tokens must not
@@ -145,13 +170,17 @@ class TrainingManager:
                 try:
                     LOG.debug(f"Loading {name} from intent cache")
                     _replace_live_object(self.cls.from_file(name=name, folder=self.cache))
+                    touch_entry(self.cache, name)
                 except Exception as e:
                     LOG.error(f"Failed to load intent from cache: {name} - {str(e)}")
                     retrain = True
-            if retrain:
-                LOG.debug(f"Queuing {name} for training")
-                self.objects_to_train.append(self.cls(name=name, hsh=new_hsh))
-            self.train_data.add_lines(name, lines)
+            with self._lines_lock:
+                _unqueue()
+                if retrain:
+                    LOG.debug(f"Queuing {name} for training")
+                    self.objects_to_train.append(self.cls(name=name, hsh=new_hsh))
+                self.train_data.add_lines(name, lines)
+                self.registered[name] = registration_id(name, new_hsh)
             return retrain
 
     def load(self, name: str, file_name: str, reload_cache: bool = False) -> None:
@@ -174,8 +203,86 @@ class TrainingManager:
             name (str): Name of the intent or entity to remove.
         """
         self.objects = [i for i in self.objects if i.name != name]
-        self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
-        self.train_data.remove_lines(name)
+        with self._lines_lock:
+            self.objects_to_train = [i for i in self.objects_to_train if i.name != name]
+            self.train_data.remove_lines(name)
+            self.registered.pop(name, None)
+
+    def _unchecked(self, registered: Dict[str, int]) -> List[Trainable]:
+        """The live objects trained without some of the ``registered`` lines.
+
+        Lines that an object was trained with and that are not registered do
+        not count: while skills still load, most of them are missing.
+        """
+        ids = frozenset(registered.values())
+        return [o for o in list(self.objects) if o.name in registered and not ids <= o.seen]
+
+    @property
+    def needs_refresh(self) -> bool:
+        """Whether refresh() has an object to compare with the registered lines."""
+        return bool(self._unchecked(dict(self.registered)))
+
+    def refresh(self, stop: Callable[[], bool]) -> int:
+        """
+        Trains again each network of the live objects whose negative rows changed.
+
+        Every network trains against the lines of all other objects, so a new
+        or changed registration can make the others stale. The old model
+        answers until its replacement is ready.
+
+        Args:
+            stop: Checked before each object; the pass ends early when it returns True.
+
+        Returns:
+            int: How many objects were trained.
+
+        Raises:
+            OSError: The cache cannot be written. A model trained now would be
+                lost at the next start, so the pass ends.
+        """
+        with self._lines_lock:
+            registered = dict(self.registered)
+            data = self.train_data.copy()
+        unchecked = self._unchecked(registered)
+        if not unchecked:
+            return 0
+        ids = frozenset(registered.values())
+        negatives = Negatives(data)
+        trained = 0
+        for live in unchecked:
+            if stop():
+                break
+            try:
+                rows = live.digest_rows(negatives, data)
+                if rows == live.rows:
+                    live.seen |= ids
+                    with staging_directory(self.cache) as staging:
+                        live.save_seen(join(staging, live.name))
+                        record = live.name + '.intent.seen'
+                        replace(join(staging, record), join(self.cache, record))
+                    continue
+                obj = self.cls(name=live.name, hsh=live.hash)
+                obj.rows, obj.seen = rows, ids
+                obj.reuse(live)
+                _train_and_save(obj, self.cache, data, False)
+                obj = self.cls.from_file(name=live.name, folder=self.cache)
+                # a registration or removal during the training wins
+                self.objects = [obj if o is live else o for o in self.objects]
+                trained += 1
+            except OSError:
+                raise
+            except Exception as e:
+                LOG.error(f"Error refreshing {live.name}: {e}")
+                live.seen |= ids  # not tried again before the next change or restart
+        if trained:
+            LOG.info(f"trained {trained} models again: lines of other objects changed")
+        return trained
+
+    def skip_refresh(self) -> None:
+        """Keep the live models as they are until the next change or restart."""
+        registered = dict(self.registered)
+        for live in self._unchecked(registered):
+            live.seen |= frozenset(registered.values())
 
     def train(self, debug: bool = True, single_thread: Union[None, bool] = None,
               timeout: Union[None, int] = None) -> None:
@@ -192,11 +299,14 @@ class TrainingManager:
         if timeout is not None:
             LOG.warning("'timeout' argument is deprecated and will be ignored")
 
-        train_data = self.train_data.copy()  # copy for thread safety
+        with self._lines_lock:
+            registered = frozenset(self.registered.values())
+            train_data = self.train_data.copy()  # copy for thread safety
+            objs = list(self.objects_to_train)
         train = partial(_train_and_save, cache=self.cache, data=train_data, print_updates=debug)
 
-        objs = list(self.objects_to_train) # make a copy so its thread safe
         fails = []
+        negatives = Negatives(train_data) if objs else None
         # Train objects sequentially. The previous, already-trained object
         # for each name (if any) is left serving matches in ``self.objects``
         # the entire time - each name's swap only happens right below, once
@@ -205,6 +315,7 @@ class TrainingManager:
         # any given intent/entity, never a gap where it briefly vanishes.
         for obj in objs:
             try:
+                obj.rows, obj.seen = obj.digest_rows(negatives, train_data), registered
                 train(obj)
                 new_obj = self.cls.from_file(name=obj.name, folder=self.cache)
                 self.objects = [i for i in self.objects if i.name != obj.name]
@@ -212,5 +323,6 @@ class TrainingManager:
             except Exception as e:
                 LOG.error(f"Error training {obj.name}: {e}")
                 fails.append(obj)
-        self.objects_to_train = [o for o in self.objects_to_train
-                                 if o not in objs or o in fails]
+        with self._lines_lock:
+            self.objects_to_train = [o for o in self.objects_to_train
+                                     if o not in objs or o in fails]
