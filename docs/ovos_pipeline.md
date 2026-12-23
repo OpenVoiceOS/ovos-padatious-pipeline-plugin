@@ -94,16 +94,21 @@ if not word:
     word = self.get_response("which_word")
 ```
 
-If the session context has a value for the slot, the handler gets that value.
-The blacklist does not apply to it.
+With the template `spell {word}`, the message for `spell it` has no `word`, and
+the message for `spell the it crowd` has the `word` `the it crowd`. A test can
+send both and read the message of the intent.
+
+An earlier turn can store a value for the slot in the session context. The
+handler then gets that value for `spell it`. The blacklist does not apply to it.
 
 - The whole value must equal a line. The line `it` excludes `it`, but not
   `the it crowd`.
 - Letter case and punctuation do not count. The line `It.` excludes the spoken
   value `it`.
 - `cast_to_ascii` and `stem` change the value: with `cast_to_ascii`, `això`
-  becomes `aixo`. The line `això` excludes that form too. Version 2.3.9a1 and
-  older do not do this, and the excluded value fills the slot.
+  becomes `aixo`. The line `això` excludes that form too.
+- In version 2.3.9a1 and older, a line with punctuation does not work, and a
+  line does not exclude the form that `cast_to_ascii` or `stem` makes.
 - Without `cast_to_ascii`, accents count: the line `où` does not exclude `ou`.
 
 ## Messagebus Events
