@@ -23,7 +23,7 @@ pip install -e .
 | Package | Purpose |
 |---|---|
 | `snowballstemmer` | Word stemming for better multilingual matching |
-| `langcodes` | Language tag normalization and closest-match lookup |
+| `ovos-spec-tools` | Language tag normalization and closest-match lookup |
 
 These are pulled in automatically as transitive dependencies when used inside OVOS.
 
