@@ -76,7 +76,7 @@ DomainIntentContainer.calc_intents(query, domain=None, top_k_domains=2)
 ```
 
 Without a `domain`, `calc_intents` searches the first `top_k_domains` domains that `calc_domains` returns, and sorts the matches by score.
-`calc_domains` does not sort the domains by score.
+`calc_domains` does not sort the domains by score ([issue #223](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/223)).
 
 ## MatchData
 

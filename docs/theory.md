@@ -12,11 +12,13 @@ This page tells how the engine gets a score for an utterance.
 
 ## The exact-match layer
 
-`padaos.py` turns each template into a regular expression.
+`padaos.py` compares a template of words and punctuation only with the words of the query.
+A template with a digit, a slot, a group, or one of `#`, `:`, `\` or `~` becomes a regular expression.
 
 - `(a|b)` becomes a group of alternatives.
 - `{name}` becomes a named capture group, limited to the entity values when an entity is registered.
-- Spaces and punctuation are flexible, and case is ignored.
+
+Both forms of the comparison ignore case, and spaces and punctuation are flexible.
 
 An entity with more than 64 values does not go into the expression.
 The slot captures any text, and the engine then checks the value against the entity.
@@ -85,7 +87,7 @@ With no slot, the mean bonus is 0, so the score is at most 0.71.
 
 With `domain_engine`, one network set scores the skills first.
 The plugin then scores only the intents of two skills: the first two of the skill score list.
-The list is not sorted by score.
+The list is not sorted by score ([issue #223](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/223)).
 
 ## Stale models
 
@@ -93,7 +95,7 @@ A change in one intent can change the negative rows of another.
 `negatives.py` keeps a digest of those rows for each network, in the `.intent.seen` file.
 `refresh` trains again only the networks whose digest differs.
 
-A removed skill leaves its lines in the other models until another change alters their rows.
+A removed skill leaves its lines in the other models. The engine finds this only after it gets an intent or entity with lines that those models have not seen.
 For an entity with more than 128 values, or with more than 128 values in other entities, the engine trains on a sample.
 A change can move that sample without an added row, and then the entity is not trained again.
 

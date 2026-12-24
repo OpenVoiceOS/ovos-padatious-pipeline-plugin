@@ -84,8 +84,9 @@ The plugin drops a slot value that is equal to such a value, then the context ca
 This comparison fails for a value that normalization changes ([issue 220](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/220)).
 
 For a typed slot such as `{number:count}`, the plugin reads the `typed_slots` map of the utterance message.
-When the map lists values of that type, the slot must overlap one of them.
-The slot then takes the listed value, in the case of the utterance.
+When the map lists a value of that type with no uppercase letter, the slot must overlap such a value.
+A listed value with an uppercase letter does not cause the plugin to drop a match.
+When the slot overlaps a listed value, the slot takes that value, in the case of the utterance.
 A slot value that does not occur in the utterance, for example a stem, stays as it is.
 
 ## Training

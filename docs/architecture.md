@@ -52,7 +52,7 @@ The options `domain_engine`, `stem` and `cast_to_ascii` add `_domain`, `_stemmer
   {<entity>}.hash  .intent.net  .intent.ids  .intent.seen
   {<entity>}.samples             the values for the exact entity score
   <skill_id>:{<entity>}.*        the same files for a skill entity
-  padaos-patterns.json           regular expression of each line
+  padaos-patterns.json           regular expressions of lines and entity values
   padaos-patterns.json.lock
   .commit.lock
   .staging-<random>/             a save in progress
@@ -68,7 +68,7 @@ Commits of one process run one at a time.
 Between processes, this needs a system with `flock`.
 
 At start, the plugin removes staging folders and model files with no hash that are older than one hour.
-When the entries of all languages are larger than `intent_cache_max_mb`, it removes the least recently used ones.
+When the entries of all languages are larger than `intent_cache_max_mb`, it removes entries in the order of their last use, the oldest first.
 It removes entries down to 90 % of the limit.
 It touches only folders that hold the marker.
 With `persistent_intent_cache: false`, shutdown removes the temporary folder.
@@ -95,7 +95,7 @@ These values are constants in the code. No configuration key changes them.
 | `_INTENT_CACHE_SIZE` | `128` | `opm.py` | Entries of the match result cache. |
 | `PADAOS_ENTITY_INLINE_CAP` | `64` | `padaos.py` | Largest entity in a regular expression. |
 | `SAVE_LOCK_WAIT_SECONDS` | `2.0` | `padaos.py` | Wait for the pattern file lock. |
-| `ENTITY_NET_TRAINING_CAP` | `128` | `entity.py` | Most sentences for an entity network. |
+| `ENTITY_NET_TRAINING_CAP` | `128` | `entity.py` | Most own values, and most values of other entities, that train an entity network. |
 | `ENTITY_HINT_FLOOR` | `0.8` | `pos_intent.py` | Lowest entity score in a slot. |
 | `STALE_STAGING_SECONDS` | `3600.0` | `cache_store.py` | Age of a staging folder that is removed. |
 | `TRAINING_FORMAT` | `"2.3"` | `training_manager.py` | Part of each model hash. |

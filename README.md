@@ -77,7 +77,7 @@ It does not merge the two sections.
 | `stem` | `false` | Stem the training sentences and the utterances. A slot value is then a stem. See [the languages](docs/matching.md#stemming). |
 | `cast_to_ascii` | `false` | Remove punctuation and diacritical marks. See [the effects](docs/matching.md#text-normalization). |
 | `disable_padaos` | `false` | Turn off the exact-match layer. See [the score limit](docs/matching.md#scores). |
-| `domain_engine` | `false` | Score the skills first, then match the intents of two skills only. The engine takes the first two skills of the score list, and the list is not sorted by score. |
+| `domain_engine` | `false` | Score the skills first, then match the intents of two skills only. The engine takes the first two skills of the score list, and the list is not sorted by score ([issue #223](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/223)). |
 | `instant_train` | `false` | Train an intent registration or removal at once, on the thread that delivers the message. |
 | `inference_workers` | `null` | Worker threads of each intent container. A positive integer, or `null` for the Python default. |
 | `intent_cache` | `null` | Folder for the trained models. `null` means `mycroft/intent_cache` in the XDG data folder. |

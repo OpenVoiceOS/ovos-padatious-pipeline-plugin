@@ -48,7 +48,8 @@ flowchart TD
     T -->|no| X[No match]
 ```
 
-The exact-match layer compiles each template into a regular expression.
+The exact-match layer compares a template of words and punctuation only word by word.
+It compiles each other template into a regular expression.
 It ignores case and optional punctuation.
 When it finds a match that the session permits, the plugin does not run the networks.
 
