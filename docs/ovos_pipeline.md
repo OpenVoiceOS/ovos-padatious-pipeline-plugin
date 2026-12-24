@@ -41,6 +41,7 @@ The plugin does not read `ovos.intent.register.keyword`.
 - A template registration needs `skill_id` and `intent_name` or `entity_name` in the data, and `samples`.
 - The plugin removes a `.intent` suffix from an intent name.
 - A deregistration ignores `lang` and acts on all languages ([issue 150](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/150)).
+- With `domain_engine: true`, a deregistration does not remove an entity from the engine.
 
 ## Bus messages that the plugin sends
 
@@ -84,6 +85,8 @@ This comparison fails for a value that normalization changes ([issue 220](https:
 
 For a typed slot such as `{number:count}`, the plugin reads the `typed_slots` map of the utterance message.
 When the map lists values of that type, the slot must overlap one of them.
+The slot then takes the listed value, in the case of the utterance.
+A slot value that does not occur in the utterance, for example a stem, stays as it is.
 
 ## Training
 

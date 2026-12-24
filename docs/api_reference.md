@@ -21,7 +21,7 @@ from ovos_padatious import IntentContainer, DomainIntentContainer, MatchData
 IntentContainer(cache_dir=None, disable_padaos=False, inference_workers=None, pattern_cache_name="padaos-patterns.json")
 ```
 
-`cache_dir` holds the trained models. The default is `intent_cache` in the XDG data folder.
+`cache_dir` holds the trained models. The default is `mycroft/intent_cache` in the XDG data folder.
 
 ```python
 IntentContainer.add_intent(name, lines, reload_cache=False, must_train=True, blacklisted_words=None, required_keywords=None)
@@ -83,7 +83,7 @@ Without a `domain`, `calc_intents` searches the first `top_k_domains` domains th
 | Attribute | Content |
 |---|---|
 | `name` | The intent name. |
-| `sent` | The query. It is a string for a neural match and a token list for an exact match. |
+| `sent` | The query in lowercase tokens. An exact match gives a list. A neural match gives a string, with the `{slot}` name in place of each slot value. |
 | `conf` | The score, from 0 to 1. |
 | `matches` | The slot values, keyed by slot name. |
 

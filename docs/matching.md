@@ -110,6 +110,7 @@ For example, with `lang` set to `en-US`, an `en-GB` utterance is not stemmed.
 The plugin lowercases the training sentences and the utterances.
 It collapses repeated spaces and removes punctuation at the end.
 Thus, slot values come back in lowercase.
+A value from the `typed_slots` map or from the session context keeps the case of its source.
 
 `cast_to_ascii: true` also removes all ASCII punctuation except `{` and `}`, and all non-spacing marks.
 

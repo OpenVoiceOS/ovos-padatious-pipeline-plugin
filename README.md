@@ -80,7 +80,7 @@ It does not merge the two sections.
 | `domain_engine` | `false` | Score the skills first, then match the intents of two skills only. The engine takes the first two skills of the score list, and the list is not sorted by score. |
 | `instant_train` | `false` | Train an intent registration or removal at once, on the thread that delivers the message. |
 | `inference_workers` | `null` | Worker threads of each intent container. A positive integer, or `null` for the Python default. |
-| `intent_cache` | `null` | Folder for the trained models. `null` means `intent_cache` in the XDG data folder. |
+| `intent_cache` | `null` | Folder for the trained models. `null` means `mycroft/intent_cache` in the XDG data folder. |
 | `persistent_intent_cache` | `true` | `false` keeps the models in a temporary folder, so each start trains them again. |
 | `intent_cache_max_mb` | `512` | Size limit of the model cache, checked at start. `0` means no limit. |
 | `blacklisted_labels` | `[]` | Intent ids that the plugin does not train or match. An entry can be a glob, such as `my-skill.author:*`. |

@@ -26,11 +26,14 @@ The grammar is [OVOS-INTENT-1](https://github.com/OpenVoiceOS/architecture/blob/
 Write slot names with lowercase letters and underscores.
 The exact-match layer and the context fill do not find a slot name with a digit.
 
-A line that breaks the grammar is skipped with a warning, and the other lines stay.
-For example, a line with only a slot, or with two adjacent slots, is skipped.
-When no line is valid, the intent is not registered.
+The pipeline skips a line that breaks the grammar, with a warning, and keeps the other lines.
+For example, it skips a line with only a slot, or with two adjacent slots.
+When no line is valid, the pipeline does not add the intent to the engine.
+A direct `IntentContainer` skips such a line for the networks only. The exact-match layer still reads it.
+Thus, in a direct container, a line with only a slot can match any utterance with a score of 1.0.
 
-The engine does not train on a line that starts with `//`.
+Do not use `//` to disable a line. The exact-match layer still matches the words of such a line.
+The networks do not train on it, except when the pipeline removes the `//` with `cast_to_ascii`.
 `load_intent` reads a line that starts with `#` as a sentence, not as a comment ([issue 28](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/28)).
 
 ## Intent files

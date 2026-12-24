@@ -54,7 +54,9 @@ Equal inputs are merged, and the highest target wins.
 The engine makes up to 10 attempts of up to 1000 epochs each.
 It keeps the best attempt.
 It stops when no row is out of the limit of 0.1, or when an attempt is not better.
-The start weights come from the training data, so the same data gives the same model.
+The start weights come from the training rows, so the same rows in the same order give the same model.
+The pipeline does not keep the order of the sentences.
+Thus, two trainings of the same skill can give different scores.
 
 ## Slot extraction
 

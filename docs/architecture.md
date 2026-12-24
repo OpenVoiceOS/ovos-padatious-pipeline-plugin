@@ -38,7 +38,8 @@ The match result cache holds 128 entries, and each registration or removal clear
 
 ## The model cache
 
-The default folder is `intent_cache` in the XDG data folder.
+The default folder is `mycroft/intent_cache` in the XDG data folder, usually `~/.local/share/mycroft/intent_cache`.
+The environment variable `OVOS_CONFIG_BASE_FOLDER` replaces `mycroft` in this path.
 Each language has a subfolder.
 The options `domain_engine`, `stem` and `cast_to_ascii` add `_domain`, `_stemmer` and `_normalized` to the folder name.
 
