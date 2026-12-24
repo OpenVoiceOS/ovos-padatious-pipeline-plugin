@@ -60,7 +60,8 @@ The start weights come from the training data, so the same data gives the same m
 
 Each slot of an intent has two small networks, one for its left edge and one for its right edge.
 Each has layers `[vocabulary, 3, 1]`.
-The input holds the words on that side, weighted by the inverse of their distance, and the distance to the end.
+The input holds each known word on that side, weighted by the inverse of its distance.
+It also holds the inverse of the distance to the sentence boundary on that side.
 
 The engine tries every pair of positions.
 Both edge scores must be at least 0.2.
@@ -80,8 +81,9 @@ With no slot, the mean bonus is 0, so the score is at most 0.71.
 
 ## Domains
 
-With `domain_engine`, one network set picks the skill first.
-The plugin then scores only the intents of the two best skills.
+With `domain_engine`, one network set scores the skills first.
+The plugin then scores only the intents of two skills: the first two of the skill score list.
+The list is not sorted by score.
 
 ## Stale models
 

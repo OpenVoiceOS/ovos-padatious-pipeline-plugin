@@ -73,7 +73,8 @@ The values are hints.
 A value that is not in the list can still match, usually with a lower score.
 A listed value gets the full entity score.
 
-A skill-scoped entity (`<skill_id>:<name>`) applies before a global entity of the same name.
+For the networks, a skill-scoped entity (`<skill_id>:<name>`) applies before a global entity of the same name.
+In the exact-match layer, the order of the first registration decides: the entity that was registered later applies.
 
 ## Blacklisted words and required keywords
 

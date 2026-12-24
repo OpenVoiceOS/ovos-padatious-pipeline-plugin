@@ -33,17 +33,16 @@ uv pip install --python .venv/bin/python --prerelease=allow ovoscope
 .venv/bin/python -m pytest tests/test_ovoscope_e2e.py tests/end2end/
 ```
 
-`lint.yml` runs `ruff check`. Docs check: `python3 docs/check_examples.py`.
+`lint.yml` runs `ruff check`. Docs check, by hand: `python3 docs/check_examples.py`. No workflow runs it.
 
 ## Rules that tests enforce
 
-- `tests/test_training_format.py` fails when the trained model files change. If an old cached model
-  is no longer good, raise `TRAINING_FORMAT` in `training_manager.py`. Each device then trains all
-  models again. Put the new pair in `KNOWN`.
+- `tests/test_training_format.py` fails when the trained model files change. If the change makes a
+  cached model wrong, raise `TRAINING_FORMAT` in `training_manager.py`. Each device then trains all
+  models again. Then put the pair of `TRAINING_FORMAT` and the digest in `KNOWN`.
 - `tests/test_spec_tools_floor.py` keeps the `ovos-spec-tools` floor at the release that exports the
   imported names, or higher.
 - `tests/test_version_single_source.py` needs `__version__` to come from `version.py`.
-- `docs/check_examples.py` compares the tables in the docs with the source.
 
 ## Conventions
 
