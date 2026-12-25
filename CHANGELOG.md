@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.9a2](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.9a2) (2026-12-25)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.9a1...2.3.9a2)
+
+**Merged pull requests:**
+
+- docs: rewrite the README and add a docs folder [\#224](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/224) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [2.3.9a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.9a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.8a1...2.3.9a1)
+
 ## [2.3.8a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.3.8a1) (2026-12-23)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.3.7a1...2.3.8a1)
@@ -341,10 +353,6 @@
 ## [2.0.7a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.7a1) (2026-08-15)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/compare/2.0.6a1...2.0.7a1)
-
-**Merged pull requests:**
-
-- fix: intent suppression covers exact matches and uses word boundaries [\#108](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/pull/108) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [2.0.6a1](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/tree/2.0.6a1) (2026-08-15)
 
