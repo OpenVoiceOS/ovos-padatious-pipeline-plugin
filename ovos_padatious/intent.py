@@ -29,13 +29,19 @@ class Intent(Trainable):
         super(Intent, self).__init__(*args, **kwargs)
         self.simple_intent = SimpleIntent(self.name)
         self.pos_intents = []
+        #: network -> the trained one to keep, see reuse()
+        self.kept = {}
 
     def match(self, sent, entities=None):
         possible_matches = [MatchData(self.name, sent)]
         for pi in self.pos_intents:
             entity = entities.find(self.name, pi.token) if entities else None
+            # this intent's own template vocabulary, already trained and
+            # persisted by SimpleIntent - lets PosIntent tell a slot value
+            # apart from template words that leaked into the span
+            literals = self.simple_intent.ids
             for i in list(possible_matches):
-                possible_matches += pi.match(i, entity)
+                possible_matches += pi.match(i, entity, literals)
 
         possible_matches = [i for i in possible_matches if i.conf >= 0.0]
 
@@ -56,12 +62,14 @@ class Intent(Trainable):
             json.dump([i.token for i in self.pos_intents], f)
         for pos_intent in self.pos_intents:
             pos_intent.save(prefix)
+        self.save_seen(join(folder, self.name))
 
     @classmethod
     def from_file(cls, name, folder):
         self = cls(name)
         prefix = join(folder, name)
         self.load_hash(prefix)
+        self.load_seen(prefix)
         self.simple_intent = SimpleIntent.from_file(name, prefix)
         prefix += '.pos'
         with open(prefix, 'r') as f:
@@ -71,10 +79,32 @@ class Intent(Trainable):
         return self
 
     def train(self, train_data):
+        if '' not in self.kept:
+            self.simple_intent.train(train_data)
+        self.pos_intents = self.untrained_slots(train_data)
+        for pos_intent in self.pos_intents:
+            for i, edge in enumerate(pos_intent.edges):
+                if edge.key in self.kept:
+                    pos_intent.edges[i] = self.kept[edge.key]
+                else:
+                    edge.train(train_data)
+
+    def untrained_slots(self, train_data):
         tokens = set([token for sent in train_data.my_sents(self.name)
                       for token in sent if token.startswith('{')])
-        self.pos_intents = [PosIntent(i, self.name) for i in tokens]
+        return [PosIntent(i, self.name) for i in tokens]
 
-        self.simple_intent.train(train_data)
-        for i in self.pos_intents:
-            i.train(train_data)
+    def digest_rows(self, negatives, data):
+        rows = super().digest_rows(negatives, data)
+        for pos_intent in self.untrained_slots(data):
+            for edge in pos_intent.edges:
+                edge.learn_words(data)
+                rows[edge.key] = negatives.slot_digest(self.name, edge.ids.ids, edge.dir)
+        return rows
+
+    def reuse(self, live):
+        networks = {edge.key: edge for pos_intent in live.pos_intents for edge in pos_intent.edges}
+        networks[''] = live.simple_intent
+        self.kept = {key: networks[key] for key, digest in self.rows.items()
+                     if key in networks and live.rows.get(key) == digest}
+        self.simple_intent = self.kept.get('', self.simple_intent)
