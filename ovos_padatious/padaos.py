@@ -111,7 +111,9 @@ class _IntentRegexes(list):
 
 #: Bumped whenever ``_create_pattern``'s rewrite rules change, so a pattern
 #: cache written by older rules is ignored rather than trusted.
-PATTERN_RULES_VERSION = 1
+PATTERN_RULES_VERSION = 2
+#: stands for a digit while a line is made into a pattern: a word character no line has
+DIGIT = 'ˣ'
 
 #: A template line of words separated by spaces and plain symbols, and
 #: nothing else: no digit (``_create_pattern`` turns each into ``\d``), no
@@ -367,12 +369,11 @@ class IntentContainer:
 
                 # === Support Special Symbols ===
                 (r'(?<=\s)\\:0(?=\s)', r'\\w+'),
-                (r'#', r'\\d'),
-                (r'\d', r'\\d'),
+                (r'#|\d', DIGIT),
 
                 # === Space Word Separations ===
                 (r'(?<!\\)(\w)([^\w\s}])', r'\1 \2'),  # a:b -> a :b
-                (r'([^\\\w\s{])(\w)', r'\1 \2'),  # a :b -> a : b
+                (rf'([^\\\w\s{{])(?!{DIGIT})(\w)', r'\1 \2'),  # a :b -> a : b
 
                 # === Make Symbols Optional ===
                 (r'(\\[^\w ])', r'\1?'),
@@ -382,6 +383,12 @@ class IntentContainer:
 
                 # === Force 0+ Space Between Everything Else ===
                 (r'\s+', r'\\W*'),
+
+                # === Digits, Last: the Rules Above See a Word Character ===
+                # a digit straight after a letter may stand with a space or
+                # without: "dr1" is heard as "dr 1" as often
+                (rf'(?<=[^\W\d_{DIGIT}]){DIGIT}', r'\\W*\\d'),
+                (DIGIT, r'\\d'),
         ):
             if callable(pat):
                 line = pat(line)
