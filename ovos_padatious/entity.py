@@ -145,6 +145,7 @@ class Entity(SimpleIntent, Trainable):
         with open(prefix + '.samples', 'w', encoding='utf-8') as f:
             json.dump(sorted(list(s) for s in self.samples), f, ensure_ascii=False)
         self.save_hash(prefix)
+        self.save_seen(prefix)
 
     @classmethod
     def from_file(cls: Type['Entity'], name: str, folder: str) -> 'Entity':
@@ -165,4 +166,5 @@ class Entity(SimpleIntent, Trainable):
             with open(samples_file, encoding='utf-8') as f:
                 self.samples = {tuple(s) for s in json.load(f)}
         self.load_hash(join(folder, name))
+        self.load_seen(join(folder, name))
         return self

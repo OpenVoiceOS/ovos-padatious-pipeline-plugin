@@ -14,6 +14,7 @@
 #
 """Intent service wrapping padatious."""
 import fnmatch
+import math
 import os
 import re
 import shutil
@@ -36,7 +37,7 @@ from ovos_bus_client.client import MessageBusClient
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import SessionManager, Session
 from ovos_padatious import IntentContainer
-from ovos_padatious.cache_store import prune_cache, remove_stale_staging
+from ovos_padatious.cache_store import adopt_cache_dir, prune_cache, remove_stale_staging
 from ovos_padatious.domain_container import DomainIntentContainer
 from ovos_padatious.match_data import MatchData as PadatiousIntent
 from ovos_padatious.util import expand_or_skip
@@ -321,26 +322,40 @@ def _typed_slot_map(message: Optional[Message]) -> Dict[str, List[dict]]:
     return typed
 
 
+DEFAULT_INTENT_CACHE_MAX_MB = 512
+
+
+def _cache_limit_bytes(max_mb) -> int:
+    """``intent_cache_max_mb`` as bytes; the default for a value that is no finite number >= 0."""
+    try:
+        megabytes = float(max_mb)
+        valid = not isinstance(max_mb, bool) and math.isfinite(megabytes) and megabytes >= 0
+    except (TypeError, ValueError):
+        valid = False
+    if not valid:
+        LOG.warning(f"intent_cache_max_mb must be a finite number >= 0, not {max_mb!r}; "
+                    f"using {DEFAULT_INTENT_CACHE_MAX_MB}")
+        megabytes = DEFAULT_INTENT_CACHE_MAX_MB
+    return int(min(megabytes, 1e12) * 1_000_000)  # 1e12 MB: no real limit, no overflow
+
+
 def _prepare_intent_cache(cache_root: str, langs: List[str], max_mb) -> None:
     """Tidy the persistent cache before any container reads it.
 
-    Removes the staging directories a killed process left behind and, when
-    the cache is past ``max_mb`` megabytes, its least recently used entries.
+    Adopts the language directories of an older version that this pipeline
+    serves, removes the staging directories a killed process left behind and,
+    when the entries are past ``max_mb`` megabytes, the least recently used
+    ones. Directories the cache did not create are left alone.
 
     Args:
         cache_root (str): The directory holding one cache directory per language.
         langs (list): The languages this pipeline serves.
-        max_mb: ``intent_cache_max_mb``; 0 or less means no limit.
+        max_mb: ``intent_cache_max_mb``; 0 means no limit.
     """
-    try:
-        limit = int(float(max_mb) * 1_000_000)
-    except (TypeError, ValueError, OverflowError):
-        # OverflowError: "inf" and "1e309" are floats but not integers
-        LOG.warning(f"intent_cache_max_mb must be a finite number, not {max_mb!r}; "
-                    f"the cache is not limited")
-        limit = 0
+    limit = _cache_limit_bytes(max_mb)
     try:
         for lang in langs:
+            adopt_cache_dir(os.path.join(cache_root, lang))
             remove_stale_staging(os.path.join(cache_root, lang))
         prune_cache(cache_root, limit)
     except OSError as e:
@@ -405,7 +420,7 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             intent_cache = self._ephemeral_cache
             LOG.info("padatious: persistent_intent_cache is off, trained models are not kept")
         else:
-            _prepare_intent_cache(intent_cache, langs, self.config.get("intent_cache_max_mb", 512))
+            _prepare_intent_cache(intent_cache, langs, self.config.get("intent_cache_max_mb", DEFAULT_INTENT_CACHE_MAX_MB))
         self.intent_cache_dir = intent_cache
         self.containers = {lang: self.engine_class(cache_dir=f"{intent_cache}/{lang}",
                                                    disable_padaos=self.config.get("disable_padaos", False),
@@ -647,6 +662,8 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
 
         if self.config.get("instant_train", False):
             self._train_sync()
+            if any(engine.needs_refresh for engine in self.containers.values()):
+                self._spawn_background_trainer()
             return
 
         self._spawn_background_trainer()
@@ -769,6 +786,17 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
                     return
             pending = [lang for lang, engine in self.containers.items()
                       if engine.needs_compile and lang not in self._compile_giveup]
+            stale = [engine for engine in self.containers.values()
+                     if engine.needs_refresh and not engine.needs_compile]
+            if stale and not pending:
+                due = [engine for engine in stale if not engine.refresh_delay]
+                if not due:
+                    time.sleep(IntentContainer._REFRESH_POLL_S)
+                    continue
+                for engine in due:
+                    # a new registration does not wait for the whole refresh
+                    engine.refresh(stop=self._compile_is_due)
+                continue
             if not pending:
                 # Retiring the worker has to be atomic against
                 # _spawn_background_trainer, which is now the only thing
@@ -792,6 +820,10 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             for lang in due:
                 self.containers[lang]._wait_for_quiet()
             self._train_sync(only_langs=set(due))
+
+    def _compile_is_due(self) -> bool:
+        return any(engine.needs_compile and lang not in self._compile_giveup
+                   for lang, engine in self.containers.items())
 
     def _train_sync(self, only_langs: Optional[set] = None) -> None:
         """Run a blocking training pass unless shutdown has started.
@@ -845,7 +877,7 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
             for lang in target_langs:
                 try:
                     #LOG.debug(f"Training padatious for lang '{lang}'")
-                    self.containers[lang].train()
+                    self.containers[lang].train(refresh=False)
                     # prefilters only speed queries up: built here, in the
                     # background, never on a query's thread
                     self._warm_prefilters(lang)
@@ -1850,6 +1882,7 @@ class PadatiousPipeline(ConfidenceMatcherPipeline):
         self.bus.remove('intent.service.padatious.get', self.handle_get_padatious)
         self.bus.remove('intent.service.padatious.manifest.get', self.handle_padatious_manifest)
         self.bus.remove('intent.service.padatious.entities.manifest.get', self.handle_entity_manifest)
+        self.bus.remove('mycroft.skills.train', self.train)
         self.bus.remove('detach_intent', self.handle_detach_intent)
         self.bus.remove('detach_skill', self.handle_detach_skill)
         self.bus.remove(SpecMessage.INTENT_REGISTER_TEMPLATE, self.handle_register_template)

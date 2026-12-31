@@ -45,7 +45,9 @@ class TestPatternCacheTmpName(unittest.TestCase):
             self.assertTrue(os.path.exists(path),
                             "exactly one save's content survives at the "
                             "real path -- no leftover .tmp file beside it")
-            leftover = [f for f in os.listdir(d) if f != "patterns.json"]
+            # the save lock stays: removing it would let two saves hold it
+            leftover = [f for f in os.listdir(d)
+                        if f not in ("patterns.json", "patterns.json.lock")]
             self.assertEqual(leftover, [], f"no stray temp files: {leftover}")
 
 

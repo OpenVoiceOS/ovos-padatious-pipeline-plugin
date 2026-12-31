@@ -1,142 +1,105 @@
-# Intent & Entity File Format
+# Intent and entity files
 
-Padatious intents are plain text files where each line is a training sample.
-The syntax supports optional words, alternatives, and named entity slots.
+<!-- agent-hint
+covers: template syntax, .intent and .entity files, blacklisted words, required keywords
+source: ovos_padatious/util.py, ovos_padatious/train_data.py, ovos_padatious/padaos.py, ovos_padatious/intent_container.py
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/matching.md
+-->
 
-## Syntax Elements
+This page gives the syntax of the sentences that define an intent.
+Each line of a file is one template.
 
-### Plain words
+## Template syntax
 
-Any sequence of words is matched literally (case-insensitive).
+The plugin expands templates with `ovos_spec_tools.expand`.
+The grammar is [OVOS-INTENT-1](https://github.com/OpenVoiceOS/architecture/blob/dev/intent-1.md).
 
-```
-turn on the lights
-play some music
-```
-
-### Alternatives `(a|b|c)`
-
-Parentheses with pipe-separated options expand to multiple training samples.
-
-```
-(turn on|switch on|enable) the lights
-play (some|a bit of) music
-```
-
-An empty alternative makes the group optional:
-
-```
-(please |)turn on the lights   # "please" is optional
-```
-
-### Entity slots `{name}`
-
-Curly-brace references are named capture groups. The extracted value is returned in `MatchData.matches`.
-
-```
-search for {query} on {engine}
-remind me to {task} at {time}
-```
-
-Entity names may only contain lowercase letters and underscores.
-
-### Combining alternatives and slots
-
-```
-(search|look) for {query} (on|using|with) {engine}
-set a {duration} (timer|alarm)
-```
-
-### Special tokens
-
-| Token | Meaning |
+| Syntax | Meaning |
 |---|---|
-| `#` | Matches any digit (`\d`) |
-| `:0` | Wildcard, matches one or more words |
+| `turn on the lights` | Literal words. Case does not matter. |
+| `(turn on\|switch on) the lights` | One of the alternatives. |
+| `[please] turn on the lights` | An optional part. `(please \|)` means the same. |
+| `search for {query}` | A slot. The match returns its value as `query`. |
 
-```
-call extension ##      # matches "call extension 42"
-play :0                # matches "play anything here"
-```
+Write slot names with lowercase letters and underscores.
+The exact-match layer and the context fill do not find a slot name with a digit.
 
-## Intent files (`.intent`)
+The pipeline skips a line that breaks the grammar, with a warning, and keeps the other lines.
+For example, it skips a line with only a slot, or with two adjacent slots.
+When no line is valid, the pipeline does not add the intent to the engine.
+A direct `IntentContainer` skips such a line for the networks only. The exact-match layer still reads it.
+Thus, in a direct container, a line with only a slot can match any utterance with a score of 1.0.
 
-Each line is one sample utterance. Blank lines and leading/trailing whitespace are ignored.
+Do not use `//` to disable a line. The exact-match layer still matches the words of such a line.
+The networks do not train on it, except when the pipeline removes the `//` with `cast_to_ascii`.
+`load_intent` reads a line that starts with `#` as a sentence, not as a comment ([issue 28](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/28)).
 
-```
-# home.lights.intent
-turn on the (living room |bedroom |)lights
-switch on (all |)the lights
+## Intent files
+
+```text
+turn on the [living room] lights
+switch on [all] the lights
 lights on
 ```
 
-Load a file into a container:
+Load the file into a container, or give the lines in Python.
 
 ```python
-container.load_intent('home.lights', 'home.lights.intent')
+container.load_intent("home.lights", "home.lights.intent")
+container.add_intent("home.lights", ["turn on the lights", "lights on"])
 ```
 
-Or pass samples inline:
+A direct `IntentContainer` gives the raw line to the exact-match layer.
+That layer reads `(a|b)` but it does not read `[x]` as optional.
+In Python, write `(x|)` when the exact match must work without `x`.
+The pipeline expands each template first, so both forms work there.
 
-```python
-container.add_intent('home.lights', [
-    'turn on the (living room |bedroom |)lights',
-    'switch on (all |)the lights',
-    'lights on',
-])
-```
+## Entity files
 
-## Entity files (`.entity`)
+An entity file lists example values of a slot.
 
-Each line is one example value for the entity. These constrain what the neural network considers a valid match for the slot.
-
-```
-# weekday.entity
+```text
 monday
 tuesday
 wednesday
-thursday
-friday
 ```
 
-Load and use:
-
 ```python
-container.add_intent('weather', ['will it rain on {weekday}?'])
-container.load_entity('weekday', 'weekday.entity')
+container.add_intent("weather", ["will it rain on {weekday}"])
+container.load_entity("weekday", "weekday.entity")
 container.train()
 ```
 
-Without an entity file the slot will still capture any text, but the neural network match may be less precise.
+The values are hints.
+A value that is not in the list can still match, usually with a lower score.
+A listed value gets the full entity score.
 
-## Blacklisted words
+For the networks, a skill-scoped entity (`<skill_id>:<name>`) applies before a global entity of the same name.
+In the exact-match layer, the order of the first registration decides: the entity that was registered later applies.
 
-When registering an intent you can pass `blacklisted_words` to suppress matches that contain specific words:
-
-```python
-container.add_intent('play_music', ['play {song}'], blacklisted_words=['video'])
-```
-
-The intent will not fire if the word `"video"` appears anywhere in the utterance.
-
-## Required keywords
-
-Pass `required_keywords` to make an intent match only when the utterance contains one of the keywords:
+## Blacklisted words and required keywords
 
 ```python
-container.add_intent('howto', ['how do i {query}'], required_keywords=['wikihow', 'wiki how'])
+container.add_intent("play_music", ["play {song}"], blacklisted_words=["video"])
+container.add_intent("howto", ["how do i {query}"], required_keywords=["wikihow", "wiki how"])
 ```
 
-The intent fires for "how do i tie a tie on wikihow", but not for "how do i tie a tie". A keyword occurs only as whole words in sequence, so "wikihowto" does not contain `"wikihow"`. An intent without required keywords has no such condition, and the keywords of one intent do not change how another intent matches.
+- The first intent never matches an utterance with the word `video`.
+- The second intent matches only an utterance with `wikihow` or `wiki how`.
 
-The pipeline reads the list from the `required_keywords` field of an `ovos.intent.register.template` or `padatious:register_intent` registration.
+Both lists match whole words.
+They apply to the exact match and to the neural match, and only to their own intent.
+On the bus, the fields are `blacklisted_words` (legacy topic) or `blacklist` (template topic), and `required_keywords`.
 
-## Tips
+## The `#` and `:0` forms
 
-- More varied training samples generally improve accuracy.
-- Keep entity files focused — only include realistic values.
-- Use alternatives to cover common phrasings rather than writing each one separately.
-- Intents are independent. The engine scores all of them and returns the best match.
+`#` stands for a digit. It is deprecated, and the engine logs a warning for it.
+Use a `{slot}` instead.
+The pipeline removes a `#` at the end of a line before it trains.
+
+`:0` stands for one word in the exact-match layer.
 
 ---
-[← Installation](installation.md) · [Home](README.md) · [API Reference →](api_reference.md)
+[← Prev](matching.md) · [Home](index.md) · [Next →](ovos_pipeline.md)

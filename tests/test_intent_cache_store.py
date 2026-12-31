@@ -13,6 +13,8 @@
 # limitations under the License.
 """The trained-model cache: atomic entries, reuse on restart, a size limit, an off switch."""
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import List
@@ -22,8 +24,9 @@ import pytest
 
 from ovos_padatious import IntentContainer
 from ovos_padatious import training_manager
-from ovos_padatious.cache_store import (COMMIT_LOCK, STAGING_PREFIX, STALE_STAGING_SECONDS,
-                                        cache_entries, cache_size, commit_entry, orphan_files,
+from ovos_padatious.cache_store import (COMMIT_LOCK, MARKER, STAGING_PREFIX, STALE_STAGING_SECONDS,
+                                        adopt_cache_dir, cache_entries, cache_size, commit_entry,
+                                        mark_cache_dir, orphan_files,
                                         prune_cache, remove_stale_staging, staging_directory,
                                         touch_entry)
 from ovos_padatious.intent import Intent
@@ -71,11 +74,36 @@ def test_changed_lines_retrain_only_that_intent(tmp_path: Path) -> None:
         container.add_intent("skill:weather", WEATHER + ["is it sunny"])
         container.add_intent("skill:time", TIME)
         container.add_intent("skill:alarm", ALARM)
-        container.train()
+        container.train(refresh=False)
     assert trained == ["skill:weather"]
 
 
-def test_another_padatious_version_retrains(tmp_path: Path) -> None:
+_START_AS_VERSION_99 = """
+import runpy, sys, types
+version = types.ModuleType("ovos_padatious.version")
+version.VERSION_MAJOR, version.__version__ = 99, "99.0.0a1"
+sys.modules["ovos_padatious.version"] = version
+import ovos_padatious
+from ovos_padatious.intent import Intent
+assert ovos_padatious.__version__ == "99.0.0a1"
+trained = []
+Intent.train = lambda self, data: trained.append(self.name)
+store = runpy.run_path(sys.argv[1])
+store["_trained"](sys.argv[2])
+print("trained", trained)
+"""
+
+
+def test_a_new_package_version_alone_retrains_nothing(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    # a new process: the version is read when the package is imported
+    result = subprocess.run([sys.executable, "-c", _START_AS_VERSION_99, __file__, str(tmp_path)],
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "trained []"
+
+
+def test_another_training_format_retrains(tmp_path: Path) -> None:
     _trained(tmp_path)
     trained = []
     real = Intent.train
@@ -84,7 +112,7 @@ def test_another_padatious_version_retrains(tmp_path: Path) -> None:
         trained.append(self.name)
         return real(self, data)
 
-    with patch.object(training_manager, "CACHE_VERSION", "99.0.0a1"), \
+    with patch.object(training_manager, "TRAINING_FORMAT", "other"), \
             patch.object(Intent, "train", record):
         _trained(tmp_path)
     assert sorted(trained) == ["skill:alarm", "skill:time", "skill:weather"]
@@ -169,6 +197,7 @@ def test_commit_without_a_hash_changes_nothing(tmp_path: Path) -> None:
 
 
 def test_stale_staging_directories_are_removed(tmp_path: Path) -> None:
+    mark_cache_dir(str(tmp_path))
     old = tmp_path / f"{STAGING_PREFIX}dead"
     old.mkdir()
     (old / "x.hash").write_text("h")
@@ -196,6 +225,7 @@ def test_entries_group_their_files_by_the_longest_name(tmp_path: Path) -> None:
 
 def _entry(folder: Path, name: str, size: int, age: float) -> None:
     folder.mkdir(parents=True, exist_ok=True)
+    mark_cache_dir(str(folder))
     (folder / f"{name}.intent.net").write_bytes(b"n" * size)
     (folder / f"{name}.hash").write_bytes(b"h")
     when = time.time() - age
@@ -210,8 +240,8 @@ def test_prune_removes_the_least_recently_used_entries_first(tmp_path: Path) -> 
     removed = prune_cache(str(tmp_path), max_bytes=1000)
     assert removed == 2
     assert sorted(p.name for p in (tmp_path / "en-US").iterdir() if p.name != COMMIT_LOCK) == [
-        "padaos-patterns.json", "s:new.hash", "s:new.intent.net"]
-    assert not [p for p in (tmp_path / "fr-FR").iterdir() if p.name != COMMIT_LOCK]
+        MARKER, "padaos-patterns.json", "s:new.hash", "s:new.intent.net"]
+    assert [p.name for p in (tmp_path / "fr-FR").iterdir() if p.name != COMMIT_LOCK] == [MARKER]
     assert cache_size(str(tmp_path)) <= 900
 
 
@@ -329,6 +359,7 @@ def test_prune_removes_networks_no_hash_owns_before_any_entry(tmp_path: Path) ->
 def test_a_recent_network_without_a_hash_may_be_a_commit_in_progress(tmp_path: Path) -> None:
     _orphan(tmp_path / "en-US", "s:moving.intent.net", 10, age=5)
     old = _orphan(tmp_path / "en-US", "s:old.intent.net", 10, age=STALE_STAGING_SECONDS + 60)
+    mark_cache_dir(str(tmp_path / "en-US"))
     (tmp_path / "en-US" / COMMIT_LOCK).write_text("")
     assert orphan_files(str(tmp_path / "en-US")) == [str(old)]
 
@@ -362,12 +393,135 @@ def test_a_save_never_recreates_a_removed_cache_directory(tmp_path: Path) -> Non
     assert not gone.exists()
 
 
-@pytest.mark.parametrize("limit", ["inf", "1e309", float("inf"), "-inf", "nan"])
-def test_a_limit_that_is_not_finite_does_not_stop_the_pipeline(tmp_path: Path, limit) -> None:
-    _entry(tmp_path / "cache" / "en-US", "s:a", 10, age=10)
-    pipeline = _pipeline({"intent_cache": str(tmp_path / "cache"), "intent_cache_max_mb": limit})
+INVALID_LIMITS = ["inf", "1e309", float("inf"), "-inf", float("-inf"), "nan", float("nan"),
+                  -1, -0.5, "-3", True, False, "lots", "", None, [], {}]
+
+
+def _past_the_default_limit(cache: Path) -> None:
+    _entry(cache / "en-US", "s:a", 10, age=10)
+
+
+@pytest.mark.parametrize("limit", INVALID_LIMITS, ids=repr)
+def test_a_limit_that_is_not_a_finite_number_uses_the_default(tmp_path: Path, limit) -> None:
+    from ovos_utils.log import LOG
+    _past_the_default_limit(tmp_path / "cache")
+    with patch.object(LOG, "warning") as warning:
+        pipeline = _pipeline({"intent_cache": str(tmp_path / "cache"), "intent_cache_max_mb": limit})
     pipeline.shutdown()
+    messages = [call.args[0] for call in warning.call_args_list]
+    limit_messages = [m for m in messages if "intent_cache_max_mb" in m]
+    assert len(limit_messages) == 1
+    assert repr(limit) in limit_messages[0] and "512" in limit_messages[0]
     assert (tmp_path / "cache" / "en-US" / "s:a.hash").exists()
+
+
+@pytest.mark.parametrize("limit", INVALID_LIMITS, ids=repr)
+def test_an_invalid_limit_is_the_default_not_one_megabyte_or_none(tmp_path: Path, limit) -> None:
+    """600 kB of entries: under the 512 MB default, over the 1 MB that True would mean."""
+    cache = tmp_path / "cache"
+    _entry(cache / "en-US", "s:a", 600_000, age=100)
+    _entry(cache / "en-US", "s:b", 600_000, age=10)
+    pipeline = _pipeline({"intent_cache": str(cache), "intent_cache_max_mb": limit})
+    pipeline.shutdown()
+    assert (cache / "en-US" / "s:a.hash").exists() and (cache / "en-US" / "s:b.hash").exists()
+
+
+@pytest.mark.parametrize("limit", [0, 0.0, "0"])
+def test_a_limit_of_zero_means_no_limit(tmp_path: Path, limit) -> None:
+    from ovos_utils.log import LOG
+    cache = tmp_path / "cache"
+    _entry(cache / "en-US", "s:a", 2_000_000, age=100)
+    with patch.object(LOG, "warning") as warning:
+        pipeline = _pipeline({"intent_cache": str(cache), "intent_cache_max_mb": limit})
+    pipeline.shutdown()
+    assert not [c for c in warning.call_args_list if "intent_cache_max_mb" in c.args[0]]
+    assert (cache / "en-US" / "s:a.hash").exists()
+
+
+def test_a_fractional_limit_is_in_megabytes(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    _entry(cache / "en-US", "s:a", 400_000, age=100)
+    _entry(cache / "en-US", "s:b", 400_000, age=10)
+    pipeline = _pipeline({"intent_cache": str(cache), "intent_cache_max_mb": 0.5})
+    pipeline.shutdown()
+    assert not (cache / "en-US" / "s:a.hash").exists()
+    assert (cache / "en-US" / "s:b.hash").exists()
+
+
+def test_a_foreign_file_does_not_make_prune_remove_every_entry(tmp_path: Path) -> None:
+    for i in range(5):
+        _entry(tmp_path / "en-US", f"s:e{i}", 100, age=100 - i)
+    (tmp_path / "en-US" / "big.bin").write_bytes(b"x" * 2_000_000)
+    assert prune_cache(str(tmp_path), max_bytes=1_000_000) == 0
+    assert _hashes(tmp_path / "en-US") == [f"s:e{i}.hash" for i in range(5)]
+    assert (tmp_path / "en-US" / "big.bin").exists()
+
+
+def test_entries_over_the_limit_are_pruned_beside_a_foreign_file(tmp_path: Path) -> None:
+    for i in range(5):
+        _entry(tmp_path / "en-US", f"s:e{i}", 300, age=100 - i)
+    (tmp_path / "en-US" / "big.bin").write_bytes(b"x" * 2_000_000)
+    assert prune_cache(str(tmp_path), max_bytes=1_000) == 3
+    assert _hashes(tmp_path / "en-US") == ["s:e3.hash", "s:e4.hash"]
+
+
+def test_prune_leaves_a_directory_the_cache_did_not_create(tmp_path: Path) -> None:
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    (photos / "pic.hash").write_text("h")
+    (photos / "pic.samples").write_bytes(b"s" * 3_000_000)
+    _entry(tmp_path / "en-US", "s:a", 100, age=10)
+    assert prune_cache(str(tmp_path), max_bytes=1_000) == 0
+    assert (photos / "pic.hash").exists() and (photos / "pic.samples").exists()
+    assert cache_size(str(tmp_path)) == 101
+
+
+def test_stale_staging_is_not_removed_from_a_directory_without_the_marker(tmp_path: Path) -> None:
+    old = tmp_path / f"{STAGING_PREFIX}dead"
+    old.mkdir()
+    past = time.time() - 7200
+    os.utime(old, (past, past))
+    assert remove_stale_staging(str(tmp_path)) == 0
+    assert old.exists()
+
+
+def test_a_save_marks_the_language_directory(tmp_path: Path) -> None:
+    _trained(tmp_path)
+    assert (tmp_path / MARKER).is_file()
+
+
+def test_the_pipeline_adopts_the_served_languages_of_an_older_cache(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    _entry(cache / "en-US", "s:old", 600_000, age=86400)
+    _entry(cache / "en-US", "s:recent", 600_000, age=10)
+    (cache / "en-US" / MARKER).unlink()  # written by a version without the marker
+    _entry(cache / "xx-XX", "s:other", 600_000, age=99999)  # a language nobody serves
+    (cache / "xx-XX" / MARKER).unlink()
+    pipeline = _pipeline({"intent_cache": str(cache), "intent_cache_max_mb": 1})
+    pipeline.shutdown()
+    assert (cache / "en-US" / MARKER).is_file()
+    assert not (cache / "en-US" / "s:old.hash").exists()
+    assert (cache / "en-US" / "s:recent.hash").exists()
+    assert not (cache / "xx-XX" / MARKER).exists()
+    assert (cache / "xx-XX" / "s:other.hash").exists()
+
+
+def test_adopting_needs_an_entry(tmp_path: Path) -> None:
+    assert adopt_cache_dir(str(tmp_path / "missing")) is False
+    (tmp_path / "note.txt").write_text("x")
+    assert adopt_cache_dir(str(tmp_path)) is False
+    assert not (tmp_path / MARKER).exists()
+
+
+def test_staging_bytes_do_not_count_toward_the_limit(tmp_path: Path) -> None:
+    _entry(tmp_path / "en-US", "s:a", 300, age=10)
+    leftover = tmp_path / "en-US" / f"{STAGING_PREFIX}dead"
+    leftover.mkdir()
+    (leftover / "s:x.intent.net").write_bytes(b"x" * 5_000_000)
+    assert cache_size(str(tmp_path)) == 301
+    assert prune_cache(str(tmp_path), max_bytes=1_000) == 0
+    assert (tmp_path / "en-US" / "s:a.hash").exists()
+    assert leftover.exists()  # younger than an hour: another process may be saving
 
 
 def test_shutdown_waits_for_training_before_it_removes_the_ephemeral_cache(tmp_path: Path) -> None:
@@ -434,6 +588,24 @@ def test_an_entry_committed_again_since_the_listing_is_not_evicted(tmp_path: Pat
         prune_cache(str(tmp_path), max_bytes=1_000)
     assert (tmp_path / "en-US" / "s:old.hash").exists()
     assert (tmp_path / "en-US" / "s:old.intent.net").exists()
+
+
+def test_a_directory_that_cannot_be_locked_does_not_stop_the_pruning_of_the_others(
+        tmp_path: Path) -> None:
+    _entry(tmp_path / "aa", "s:locked", 600, age=900)
+    _entry(tmp_path / "bb", "s:old", 600, age=600)
+    _entry(tmp_path / "bb", "s:new", 600, age=10)
+    stale = _orphan(tmp_path / "bb", "s:gone.intent.net", 50, age=2 * STALE_STAGING_SECONDS)
+    os.chmod(tmp_path / "aa", 0o500)  # no .commit.lock can be made in it
+    try:
+        removed = prune_cache(str(tmp_path), max_bytes=1_500)
+    finally:
+        os.chmod(tmp_path / "aa", 0o700)
+    assert removed == 1
+    assert (tmp_path / "aa" / "s:locked.hash").exists()
+    assert not (tmp_path / "bb" / "s:old.hash").exists()
+    assert (tmp_path / "bb" / "s:new.hash").exists()
+    assert not stale.exists()
 
 
 def test_recent_networks_without_a_hash_never_make_an_entry_go(tmp_path: Path) -> None:

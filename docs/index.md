@@ -1,47 +1,21 @@
-# ovos-padatious-pipeline-plugin
+# Padatious pipeline plugin
 
-An efficient neural network intent parser for the [OpenVoiceOS](https://openvoiceos.org/) (OVOS) ecosystem, implemented in pure numpy with a [FANN](https://github.com/libfann/fann)-compatible model format.
+<!-- agent-hint
+covers: the page list
+source: ovos_padatious/opm.py
+generated: no
+verify: python3 docs/check_examples.py
+see: README.md
+-->
 
-This repository bundles a fork of the original [padatious](https://github.com/MycroftAI/padatious) from Mycroft AI and exposes it as an OVOS pipeline plugin.
+Padatious matches an utterance to an intent from the example sentences of a skill.
+The [README](../README.md) gives the install command and the configuration keys.
 
-## Documentation
-
-| Document | Description |
+| Page | What you get there |
 |---|---|
-| [Installation](installation.md) | How to install dependencies and the package |
-| [Intent Format](intent_format.md) | Syntax for writing `.intent` and `.entity` files |
-| [API Reference](api_reference.md) | Python API for `IntentContainer` and `DomainIntentContainer` |
-| [OVOS Pipeline](ovos_pipeline.md) | Using the plugin inside OVOS / configuration options |
-| [Architecture](architecture.md) | Internal architecture and data flow |
-| [Theory](theory.md) | Algorithm design, decisions, and limitations |
-
-## Spec conformance
-
-Sentence-template expansion and language tag handling are delegated to
-[`ovos-spec-tools`](https://github.com/OpenVoiceOS/ovos-spec-tools), the
-reference implementation of the
-[OpenVoiceOS architecture specifications](https://github.com/OpenVoiceOS/architecture).
-The bracket grammar (`(a|b)`, `[optional]`, `{slot}`) is expanded by
-`ovos_spec_tools.expand` per **OVOS-INTENT-1**, and language tags are
-normalised/matched with `standardize_lang`/`closest_lang`. The plugin's
-own `bracket_expansion` helpers remain as deprecated shims that forward
-to `ovos_spec_tools.expand`.
-
-## Quick Example
-
-```python
-from ovos_padatious import IntentContainer
-
-container = IntentContainer('intent_cache')
-container.add_intent('hello', ['Hi there!', 'Hello.'])
-container.add_intent('search', ['Search for {query} (using|on) {engine}.'])
-container.train()
-
-result = container.calc_intent('Search for cats on CatTube.')
-print(result.name)    # 'search'
-print(result.matches) # {'query': 'cats', 'engine': 'CatTube'}
-```
-
-## License
-
-Licensed under the **Apache 2.0** license.
+| [What it matches](matching.md) | Utterances with their matches, scores, languages and text normalization. |
+| [Intent files](intent_format.md) | The syntax of `.intent` and `.entity` files. |
+| [In OpenVoiceOS](ovos_pipeline.md) | Bus messages, session filters, context and training. |
+| [From Python](api_reference.md) | The classes and methods of the engine. |
+| [How scoring works](theory.md) | The two matching layers and the neural networks. |
+| [Architecture](architecture.md) | Modules, threads, the model cache and the fixed limits. |

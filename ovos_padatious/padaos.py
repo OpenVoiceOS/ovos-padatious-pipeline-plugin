@@ -3,10 +3,16 @@ import os
 import re
 import time
 import uuid
+from contextlib import contextmanager
 from itertools import count
-from typing import Dict, Optional
+from typing import Dict, Iterator, Optional
 from threading import Lock, get_ident
 from ovos_utils.log import LOG
+
+try:  # serializes pattern cache saves between processes (POSIX)
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
 
 #: Upper bound on the number of values inlined into a padaos entity
 #: alternation. padaos builds one ``(a|b|c|...)`` regex per entity and
@@ -25,6 +31,10 @@ PADAOS_ENTITY_INLINE_CAP = 64
 #: Compiling a single intent line slower than this is a sign an inlined
 #: entity is too large; logged as a warning naming the offender.
 SLOW_COMPILE_WARN_SECONDS = 1.0
+
+#: A save waits this long for the file lock of another process, then saves
+#: without it: a stopped holder must not stop intent matching here.
+SAVE_LOCK_WAIT_SECONDS = 2.0
 
 
 class _LineAlternationCapExceeded(Exception):
@@ -132,6 +142,51 @@ def _words(text):
     return tuple(w.replace('İ', 'i').lower().translate(_SRE_FOLD) for w in _NON_WORD.split(text) if w)
 
 
+#: Serializes pattern cache saves between the threads of this process.
+_save_lock = Lock()
+
+
+@contextmanager
+def _save_guard(path: str) -> Iterator[None]:
+    """Hold the save lock of the pattern cache file ``path``.
+
+    Between threads of one process (``_save_lock``) and, on POSIX, between
+    processes (an exclusive ``flock`` on ``<path>.lock``; each save replaces
+    the cache file itself, so a lock on that file would not hold). Where the
+    lock file cannot be locked, or another process holds it for more than
+    ``SAVE_LOCK_WAIT_SECONDS``, the block still runs: a lost line costs less
+    than no cache. On some network mounts the lock holds within one host only.
+    """
+    with _save_lock:
+        lock_file = None
+        try:
+            lock_file = open(f"{path}.lock", "a")
+            if fcntl is not None:
+                deadline = time.monotonic() + SAVE_LOCK_WAIT_SECONDS
+                while True:
+                    try:
+                        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
+        except OSError as e:
+            LOG.debug(f"padaos pattern cache {path} saved without a file lock: {e}")
+        try:
+            yield
+        finally:
+            if lock_file is not None:
+                # a forked child can hold a copy of the descriptor, and the
+                # lock would outlive the close
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(lock_file, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                lock_file.close()
+
+
 class _PatternCache:
     """``line -> _create_pattern(line)``, optionally persisted to a JSON file.
 
@@ -141,6 +196,13 @@ class _PatternCache:
     first use and writes it back after a compile that added lines, so a
     restart with unchanged skills rewrites nothing. A file that cannot be
     read, or was written by other rules, is ignored.
+
+    Several containers may share one file: padatious' own pipeline, OCP's
+    and the persona pipeline each make an ``IntentContainer`` on the same
+    ``intent_cache/<lang>/``. A save therefore keeps the lines already in
+    the file and adds this container's, under a lock (``_save_guard``) so
+    that it does not overwrite a concurrent save; a line no container uses
+    any more stays until ``PATTERN_RULES_VERSION`` changes.
     """
 
     def __init__(self, path: Optional[str] = None):
@@ -149,17 +211,23 @@ class _PatternCache:
         self._used = set()
         self._dirty = False
 
+    def _read_file(self) -> Dict[str, str]:
+        """The lines in the file, or nothing if it cannot be read or was
+        written by other rules."""
+        if not self.path:
+            return {}
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("rules") == PATTERN_RULES_VERSION:
+                return {str(k): str(v) for k, v in data["patterns"].items()}
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            pass
+        return {}
+
     def _load(self) -> Dict[str, str]:
         if self._patterns is None:
-            self._patterns = {}
-            if self.path:
-                try:
-                    with open(self.path, encoding="utf-8") as f:
-                        data = json.load(f)
-                    if data.get("rules") == PATTERN_RULES_VERSION:
-                        self._patterns = {str(k): str(v) for k, v in data["patterns"].items()}
-                except (OSError, ValueError, KeyError, AttributeError, TypeError):
-                    self._patterns = {}
+            self._patterns = self._read_file()
         return self._patterns
 
     def get(self, line: str, create) -> str:
@@ -178,20 +246,23 @@ class _PatternCache:
         # racing on the same container) saving the same path at once would
         # both write the same temp name and race each other's os.replace.
         tmp = f"{self.path}.{os.getpid()}.{get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                # only the lines this process compiled: retired lines drop out
-                json.dump({"rules": PATTERN_RULES_VERSION,
-                           "patterns": {line: self._patterns[line] for line in self._used
-                                        if line in self._patterns}}, f)
-            os.replace(tmp, self.path)
-            self._dirty = False
-        except OSError as e:
-            LOG.debug(f"padaos pattern cache not written to {self.path}: {e}")
+        with _save_guard(self.path):
+            # what the file has now (another container sharing it may have
+            # saved since this one loaded), plus this container's lines
+            patterns = self._read_file()
+            patterns.update({line: self._patterns[line] for line in self._used
+                             if line in self._patterns})
             try:
-                os.remove(tmp)
-            except OSError:
-                pass
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump({"rules": PATTERN_RULES_VERSION, "patterns": patterns}, f)
+                os.replace(tmp, self.path)
+                self._dirty = False
+            except OSError as e:
+                LOG.debug(f"padaos pattern cache not written to {self.path}: {e}")
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
 
 class IntentContainer:

@@ -1,59 +1,123 @@
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE.md)
-
 # Padatious
 
-Padatious is a neural network intent parser, implemented in pure numpy with a [FANN](https://github.com/libfann/fann)-compatible model format. This repository packages it as an [OpenVoiceOS](https://openvoiceos.org/) (OVOS) pipeline plugin and bundles a maintained fork of the original [padatious](https://github.com/MycroftAI/padatious) from Mycroft AI.
+<!-- agent-hint
+covers: what the pipeline plugin does, install, pipeline ids, configuration keys, one Python example
+source: ovos_padatious/opm.py, ovos_padatious/intent_container.py, pyproject.toml, tests/test_container.py
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/index.md
+-->
+
+This [OpenVoiceOS](https://openvoiceos.org/) pipeline plugin matches an utterance to an intent.
+A skill gives example sentences for each intent.
+The plugin matches those sentences exactly, and trains one small neural network for each intent.
+It holds a fork of [padatious](https://github.com/MycroftAI/padatious) from Mycroft AI, written with numpy.
 
 ## Status
 
-This plugin is legacy and maintained in a limited capacity; it is not recommended for new deployments. The underlying engine memorizes its training sentences instead of generalizing from them, so it needs many worded variations of each intent to catch paraphrases a classifier would generalize to on its own. Compile time and memory grow with the number of training sentences, and the engine becomes unusable once it is asked to train on the full OVOS skill corpus rather than a handful of intents.
+This plugin is legacy and gets limited maintenance.
+Do not start a deployment with it.
 
-For new deployments, use [ovos-m2v-pipeline](https://github.com/OpenVoiceOS/ovos-m2v-pipeline), a classifier-based intent engine that generalizes from training sentences, or [nebulento](https://github.com/OpenVoiceOS/nebulento), a fuzzy-matching intent engine, instead.
+- The network of an intent knows only the words of that intent. Each intent needs many worded variations.
+- Each network trains against the sentences of all other intents. Training time grows with the number of sentences.
 
-## Features
+Use [ovos-m2v-pipeline](https://github.com/OpenVoiceOS/ovos-m2v-pipeline), a classifier-based intent engine, instead.
+[nebulento](https://github.com/OpenVoiceOS/nebulento), a fuzzy-matching intent engine, is another choice.
 
-- Intents are easy to create from a handful of example sentences.
-- Each intent trains its own small network, independent of the others.
-- Fast training on a small amount of data.
-- Entity extraction from a matched sentence (for example, `Find the nearest {place}` matches "Find the nearest gas station" and extracts `place: gas station`).
-
-## Installing
-
-Padatious is pure Python (numpy). It needs no native libraries or compilers.
-
-Install from PyPI:
+## Install
 
 ```bash
-pip install ovos-padatious-pipeline-plugin
+uv pip install --prerelease=allow ovos-padatious
 ```
 
-## Direct Usage
+The package name on PyPI is `ovos-padatious`.
+`--prerelease=allow` is necessary, because the stable release does not hold the numpy engine that these pages describe.
+Run the command in the environment that runs OpenVoiceOS, then restart OpenVoiceOS.
+
+## Where it goes in the pipeline
+
+The entry point is `ovos-padatious-pipeline-plugin`, in the `opm.pipeline` group.
+It gives three matcher ids for the `intents.pipeline` list of `mycroft.conf`.
+
+| Pipeline id | A match needs a score higher than |
+|---|---|
+| `ovos-padatious-pipeline-plugin-high` | `conf_high` |
+| `ovos-padatious-pipeline-plugin-medium` | `conf_med` |
+| `ovos-padatious-pipeline-plugin-low` | `conf_low` |
+
+The default `intents.pipeline` list of ovos-config holds this plugin.
+That list shows the tiers in use.
+To use another tier, put its id in the list.
+
+## Configuration
+
+```json
+{
+  "intents": {
+    "ovos-padatious-pipeline-plugin": {
+      "conf_high": 0.95,
+      "conf_med": 0.8,
+      "conf_low": 0.5,
+      "stem": false,
+      "cast_to_ascii": false
+    }
+  }
+}
+```
+
+The plugin reads the section `intents.ovos-padatious-pipeline-plugin`.
+When that section is absent or empty, it reads `intents.padatious`.
+It does not merge the two sections.
+
+| Key | Default | Effect |
+|---|---|---|
+| `conf_high` | `0.95` | Threshold of the `-high` id. A value of `0` is read as the default. |
+| `conf_med` | `0.8` | Threshold of the `-medium` id. A value of `0` is read as the default. |
+| `conf_low` | `0.5` | Threshold of the `-low` id. A value of `0` is read as the default. |
+| `stem` | `false` | Stem the training sentences and the utterances. A slot value is then a stem. See [the languages](docs/matching.md#stemming). |
+| `cast_to_ascii` | `false` | Remove punctuation and diacritical marks. See [the effects](docs/matching.md#text-normalization). |
+| `disable_padaos` | `false` | Turn off the exact-match layer. See [the score limit](docs/matching.md#scores). |
+| `domain_engine` | `false` | Score the skills first, then match the intents of two skills only. The engine takes the first two skills of the score list, and the list is not sorted by score ([issue #223](https://github.com/OpenVoiceOS/ovos-padatious-pipeline-plugin/issues/223)). |
+| `instant_train` | `false` | Train an intent registration or removal at once, on the thread that delivers the message. |
+| `inference_workers` | `null` | Worker threads of each intent container. A positive integer, or `null` for the Python default. |
+| `intent_cache` | `null` | Folder for the trained models. `null` means `mycroft/intent_cache` in the XDG data folder. |
+| `persistent_intent_cache` | `true` | `false` keeps the models in a temporary folder, so each start trains them again. |
+| `intent_cache_max_mb` | `512` | Size limit of the model cache, checked at start. `0` means no limit. |
+| `blacklisted_labels` | `[]` | Intent ids that the plugin does not train or match. An entry can be a glob, such as `my-skill.author:*`. |
+
+## Example
+
+The engine works without OpenVoiceOS.
 
 ```python
 from ovos_padatious import IntentContainer
 
-container = IntentContainer('intent_cache')
-container.add_intent('hello', ['Hi there!', 'Hello.'])
-container.add_intent('goodbye', ['See you!', 'Goodbye!'])
-container.add_intent('search', ['Search for {query} (using|on) {engine}.'])
+container = IntentContainer("intent_cache")
+container.add_intent("song", ["play {song}"])
+container.add_intent("news", ["play the news"])
 container.train()
 
-print(container.calc_intent('Hello there!'))
-print(container.calc_intent('Search for cats on CatTube.'))
-
-container.remove_intent('goodbye')
+result = container.calc_intent("play the news")
+print(result.name)  # news
+print(result.conf)  # 1.0
 ```
 
-Inside OVOS, the plugin is discovered automatically through its `opm.pipeline` entry point. See [docs/](docs/README.md) for installation details, the intent file syntax, the full Python API, pipeline configuration, and the matching algorithm.
+## Documentation
 
-Inside OVOS, training and compiling always run on a background worker, never on the thread that registered or queried something (including the very first pass); a test or tool that registers an intent and needs to query it right away should call `PadatiousPipeline.wait_until_trained()` (see [docs/ovos_pipeline.md](docs/ovos_pipeline.md#training-is-asynchronous)) rather than polling or sleeping.
+| Page | What you get there |
+|---|---|
+| [What it matches](docs/matching.md) | Utterances with their matches, scores, languages and text normalization. |
+| [Intent files](docs/intent_format.md) | The syntax of `.intent` and `.entity` files. |
+| [In OpenVoiceOS](docs/ovos_pipeline.md) | Bus messages, session filters, context and training. |
+| [From Python](docs/api_reference.md) | The classes and methods of the engine. |
+| [How scoring works](docs/theory.md) | The two matching layers and the neural networks. |
+| [Architecture](docs/architecture.md) | Modules, threads, the model cache and the fixed limits. |
+| [OVOS technical manual](https://openvoiceos.github.io/beta-technical-manual/padatious-pipeline/) | The place of this plugin in OpenVoiceOS. |
 
-## Related projects
+## Credits
 
-- [OpenVoiceOS/ovos-spec-tools](https://github.com/OpenVoiceOS/ovos-spec-tools): the reference implementation of the OVOS architecture specifications, used here for sentence-template expansion and language tag handling.
-- [OpenVoiceOS/architecture](https://github.com/OpenVoiceOS/architecture): the OpenVoiceOS architecture specifications.
-- [OpenVoiceOS/ovos-plugin-manager](https://github.com/OpenVoiceOS/ovos-plugin-manager): the plugin and entry-point system that loads this pipeline into OVOS.
+The engine comes from [Mycroft AI padatious](https://github.com/MycroftAI/padatious), by Matthew Scholefield.
 
 ## License
 
-Licensed under the Apache 2.0 license.
+Apache 2.0. See [LICENSE](LICENSE).

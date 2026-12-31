@@ -2,7 +2,7 @@ import hashlib
 import re
 import threading
 from collections import defaultdict
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 from ovos_utils.log import LOG
 from ovos_padatious.intent_container import IntentContainer
 from ovos_padatious.match_data import MatchData
@@ -72,6 +72,22 @@ class DomainIntentContainer:
         return (self.must_train
                 or self.domain_engine.needs_compile
                 or any(d.needs_compile for d in self.domains.values()))
+
+    @property
+    def needs_refresh(self) -> bool:
+        """See ``IntentContainer.needs_refresh``."""
+        return self.domain_engine.needs_refresh or any(d.needs_refresh for d in list(self.domains.values()))
+
+    @property
+    def refresh_delay(self) -> float:
+        """See ``IntentContainer.refresh_delay``."""
+        return max(c.refresh_delay for c in (self.domain_engine, *self.domains.values()))
+
+    def refresh(self, stop: Callable[[], bool] = lambda: False) -> None:
+        """See ``IntentContainer.refresh``."""
+        for container in (self.domain_engine, *self.domains.values()):
+            container.refresh(stop)
+        self.compiled_generation += 1
 
     def _train_in_background(self) -> None:
         """Ensures training NEVER happens on the calling (query) thread.
@@ -279,14 +295,14 @@ class DomainIntentContainer:
                 matches += self.domains[domain.name].calc_intents(query)
         return sorted(matches, reverse=True, key=lambda k: k.conf)
 
-    def train(self):
+    def train(self, refresh: bool = True):
         for domain, samples in dict(self.training_data).items():  # copy for thread safety
             LOG.debug(f"Training domain: {domain}")
             self.domain_engine.add_intent(domain, samples)
-        self.domain_engine.train()
+        self.domain_engine.train(refresh=refresh)
         for domain in dict(self.domains): # copy for thread safety
             LOG.debug(f"Training domain sub-intents: {domain}")
-            self.domains[domain].train()
+            self.domains[domain].train(refresh=refresh)
         self.must_train = False
         self.compiled_generation += 1
 
