@@ -72,6 +72,8 @@ When the entries of all languages are larger than `intent_cache_max_mb`, it remo
 It removes entries down to 90 % of the limit.
 It touches only folders that hold the marker.
 With `persistent_intent_cache: false`, shutdown removes the temporary folder.
+A process that is killed, or that exits while a training still runs, leaves this folder on disk.
+Its name starts with `padatious-intent-cache-`, in the temporary folder of the system. No later start uses it or removes it.
 
 Known limits of the cache:
 
